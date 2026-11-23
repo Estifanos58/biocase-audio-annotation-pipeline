@@ -1,4 +1,4 @@
-# Dual-Model Audio Annotation Pipeline (Phase 2.7)
+# Dual-Model Audio Annotation Pipeline (Phase 2.8)
 ## BirdNET-Analyzer & Rwandan Edge Impulse Model for Bioacoustic Monitoring
 
 A reproducible, resource-efficient, offline audio annotation and consensus pipeline designed for bird and pest detection research (specifically **Red-billed Quelea**, **Village Weaver**, and **Common Bulbul**).
@@ -68,20 +68,20 @@ Biocase_Dataset/
 │   │   │   └── validator.py              # Schema, per-window audio duration, sample consistency & integrity verifier
 │   │   └── reporting/
 │   │       └── report_generator.py       # JSON metrics & Markdown summary report generator
-│   ├── tests/                            # Comprehensive unit test suite (82 tests)
+│   ├── tests/                            # Comprehensive unit test suite (97 tests)
 │   │   ├── test_taxonomy.py              # 19 tests: taxonomy, whitelisting, Bee-eaters, keyword protection
 │   │   ├── test_time_aligner.py          # 9 tests: asymmetric window alignment, zero duration, IoU
 │   │   ├── test_rule_engine.py           # 11 tests: consensus rules R1-R8, mixed scenes, scene preservation
-│   │   ├── test_rwandan_adapter.py       # 10 tests: IPC streaming, bounded slicing, minimum-audio policy
+│   │   ├── test_rwandan_adapter.py       # 11 tests: IPC streaming, bounded slicing, 5ms tolerance, minimum-audio policy
 │   │   ├── test_edge_impulse_verification.py # 2 tests: 32768.0 scaling factor & MFE DSP verification
 │   │   ├── test_birdnet_adapter.py       # 6 tests: BirdNET CPU inference, continuous scores, no-detection
 │   │   ├── test_mixed_acoustic_scenes.py # 4 tests: multi-species & mixed biophony/anthropogenic scenes
 │   │   ├── test_source_aware_fusion.py   # 6 tests: exposure-aware consensus rules across source splits
-│   │   ├── test_validator.py             # 10 tests: schema, per-window sample & duration integrity, tail checks
-│   │   ├── test_evaluator.py             # 3 tests: valid-processed denominator & held-out provenance
+│   │   ├── test_validator.py             # 16 tests: schema, per-window sample & duration integrity, tail checks, float tolerances
+│   │   ├── test_evaluator.py             # 11 tests: valid-processed denominator, non-inflation, deduplication, threshold provenance
 │   │   └── test_pipeline_integration.py  # 2 tests: end-to-end integration across all pipeline stages
 │   └── runs/                             # Execution runs with full provenance
-│       └── run_pilot_phase2_7/
+│       └── run_pilot_phase2_8/
 │           ├── inventory/inventory.csv
 │           ├── birdnet/birdnet_predictions.csv
 │           ├── rwandan/rwandan_model_predictions.csv
@@ -92,7 +92,8 @@ Biocase_Dataset/
 │           │   ├── evaluation_report.json
 │           │   ├── performance_benchmark.json
 │           │   ├── pipeline_run_summary.json
-│           │   └── pipeline_run_report.md
+│           │   ├── pipeline_run_report.md
+│           │   └── audit_summary.json
 │           └── logs/pipeline.log
 └── models/
     └── rwandan_farmmonitoring/
@@ -109,7 +110,7 @@ Biocase_Dataset/
 
 ### Bounded Window Generation
 - **Effective Sample Boundary**: Slices input audio strictly to `effective_sample_boundary = min(decoded_samples, manifest_max_samples)`. Extra samples resulting from container padding or decoded lengths exceeding manifest duration are never passed to inference.
-- **3.0-Second Recordings**: Standardizes minor sub-millisecond container jitter ($< 5\text{ ms}$). Exactly two full 1.5-second windows (48,000 samples each @ 32 kHz) are generated for a 3.0s recording, eliminating artificial 1-to-3-sample tail windows.
+- **3.0-Second Recordings**: Standardizes minor sub-millisecond container jitter ($< 5\text{ ms}$) via a shared canonical constant `NOMINAL_DURATION_TOLERANCE_SEC = 0.005` (5.0 ms) utilized identically across `manifest_loader.py` and `rwandan_adapter.py`. Exactly two full 1.5-second windows (48,000 samples each @ 32 kHz) are generated for a 3.0s recording, eliminating artificial 1-to-3-sample tail windows.
 - **Per-Window Metadata Tracking**:
   - `real_samples`: Exact number of decoded audio samples from the bounded recording falling inside the window.
   - `padding_samples`: Number of zero-padding samples added to satisfy the 48,000-sample model input size.
@@ -204,15 +205,24 @@ The consensus engine evaluates aligned predictions using 8 explicit, determinist
 ## 8. Quantitative Evaluation & Held-Out Test Protection
 
 The evaluation module (`PipelineEvaluator` in `src/evaluation/evaluator.py`) produces `evaluation_report.json`:
-- **Denominator Discipline**:
-  - Distinguishes `total_intervals` (all aligned intervals), `valid_processed_intervals` (valid for inference), `excluded_insufficient_audio_intervals` (underfilled tail windows $< 0.50$s), and `inference_failure_intervals`.
-  - Coverage and agreement are computed strictly over `valid_processed_intervals`.
+- **Denominator Discipline & Population Integrity**:
+  - Establishes the valid evaluation population explicitly:
+    $$\text{valid\_processed\_intervals} = \text{total\_intervals} - \text{excluded\_insufficient\_audio\_intervals} - \text{inference\_failure\_intervals}$$
+  - Intervals marked as `insufficient_audio` or `inference_failed` are strictly excluded from denominators and never counted as assigned or in `class_distribution`.
+  - Enforces strict mathematical reconciliation:
+    $$\text{assigned\_valid\_intervals} \le \text{valid\_processed\_intervals}$$
+    $$\text{unassigned\_valid\_intervals} = \text{valid\_processed\_intervals} - \text{assigned\_valid\_intervals}$$
+    $$\text{target\_assignment\_coverage} = \frac{\text{assigned\_valid\_intervals}}{\text{valid\_processed\_intervals}}$$
+  - Deduplicates intervals by unique interval key (`comparison_id` or `recording_id:start-end`), ensuring multi-row annotations are counted exactly once.
+- **Dynamic Threshold Provenance**:
+  - Thresholds are retrieved directly from the initialized `RuleEngine` via `get_effective_thresholds()`. Canonical threshold keys (`agreement_target_threshold: 0.40`) are unified across configuration, engine, and evaluator, eliminating silent hardcoded discrepancies.
+- **Git Provenance & Working-Tree Cleanliness**:
+  - Evaluator captures full git provenance: `code_commit`, `git_branch`, `git_working_tree_clean`, and `dirty_files`.
 - **Held-Out Test Protection & Provenance**:
   - The evaluator cannot establish negative historical facts from run artifacts alone; it reports:
     - `"status": "strictly_protected"`
     - `"rules_or_thresholds_tuned_on_held_out_test": "not_verifiable_from_run_artifacts"`
     - `"historical_tuning_verification": "not_verifiable_from_run_artifacts"`
-  - Provenance snapshot records `run_identifier`, `code_commit`, `threshold_values` (including `single_model_target_threshold: 0.70`), and configuration parameters.
   - Continues strict enforcement prohibiting threshold tuning or rule adjustments against `held_out_test`.
 
 ---
@@ -223,7 +233,11 @@ The validator (`PipelineValidator` in `src/validation/validator.py`) runs 6 auto
 1. **Schema & Types**: Required columns present and properly typed across all CSV artifacts.
 2. **Taxonomy Integrity**: 100% adherence to 5 valid target taxonomy classes.
 3. **Timestamp Validity**: Non-negative, chronologically ordered, and bounded by recording duration ($0 \le t_{\text{start}} < t_{\text{end}} \le \text{duration}$).
-4. **Per-Window Audio & Sample Quality**: Inspects per-window `real_samples`, `padding_samples`, `window_real_duration_sec`, `valid_audio_fraction`, and `status`. Rejects windows with $< 0.50$s real audio marked `status = "ok"`. Verifies `real_samples + padding_samples == 48000`.
+4. **Per-Window Audio & Sample Quality**: Inspects per-window `real_samples`, `padding_samples`, `window_real_duration_sec`, `valid_audio_fraction`, and `status`.
+   - Exact integer conservation check: $\text{real\_samples} + \text{padding\_samples} == 48,000$.
+   - Strict floating-point tolerance ($10^{-4}$): $|\text{valid\_audio\_fraction} - (\text{real\_samples} / 48000)| \le 10^{-4}$ and $|\text{window\_real\_duration\_sec} - (\text{real\_samples} / 32000)| \le 10^{-4}$.
+   - Rejects windows with $< 0.50$s real audio marked `status = "ok"`.
+   - Confirms windows with $< 0.50$s marked `status = "insufficient_audio"` pass validation.
 5. **Temporal Intersection Integrity**: Verifies zero-duration intervals are rejected and empty intersections have $\text{IoU} = 0.0$.
 6. **Cross-Stage Consistency**: Verifies interval consistency between comparison outputs and final annotations.
 
@@ -238,29 +252,34 @@ The master CLI is located at `annotation_pipeline/scripts/run_pipeline.py`.
 python annotation_pipeline/scripts/run_pipeline.py inspect-model
 ```
 
-### 2. Run Comprehensive Unit Tests (82 Tests)
+### 2. Run Comprehensive Unit Tests (97 Tests)
 ```bash
 python -m unittest discover -s annotation_pipeline/tests -p "test_*.py"
 ```
 
-### 3. Run Stratified Representative Pilot Workflow (Phase 2.7)
+### 3. Run Stratified Representative Pilot Workflow (Phase 2.8)
 ```bash
-python annotation_pipeline/scripts/run_pipeline.py pilot --run-dir annotation_pipeline/runs/run_pilot_phase2_7 --count-per-group 3
+python annotation_pipeline/scripts/run_pipeline.py pilot --run-dir annotation_pipeline/runs/run_pilot_phase2_8 --count-per-group 3
 ```
 
 ### 4. Resume or Idempotent Cached Verification
 ```bash
-python annotation_pipeline/scripts/run_pipeline.py pilot --run-dir annotation_pipeline/runs/run_pilot_phase2_7 --count-per-group 3 --resume
+python annotation_pipeline/scripts/run_pipeline.py pilot --run-dir annotation_pipeline/runs/run_pilot_phase2_8 --count-per-group 3 --resume
 ```
 
 ### 5. Run Independent Evaluation
 ```bash
-python annotation_pipeline/scripts/run_pipeline.py evaluate --run-dir annotation_pipeline/runs/run_pilot_phase2_7
+python annotation_pipeline/scripts/run_pipeline.py evaluate --run-dir annotation_pipeline/runs/run_pilot_phase2_8
 ```
 
 ### 6. Generate Run Reports
 ```bash
-python annotation_pipeline/scripts/run_pipeline.py report --run-dir annotation_pipeline/runs/run_pilot_phase2_7
+python annotation_pipeline/scripts/run_pipeline.py report --run-dir annotation_pipeline/runs/run_pilot_phase2_8
+```
+
+### 7. Run Independent Pilot Audit Tool
+```bash
+python tools/audit_pilot_phase2_8.py --run-dir annotation_pipeline/runs/run_pilot_phase2_8
 ```
 
 ---

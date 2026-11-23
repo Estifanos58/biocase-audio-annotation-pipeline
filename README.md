@@ -91,7 +91,7 @@ flowchart TD
 
 1. **Manifest Ingestion (`src/inventory/manifest_loader.py`)**:
    - Reads dataset manifests with validated `effective_duration_sec`.
-   - Normalizes minor sub-millisecond container jitter around 3.0s nominal duration.
+   - Normalizes minor sub-millisecond container jitter around 3.0s nominal duration using a shared constant `NOMINAL_DURATION_TOLERANCE_SEC: float = 0.005` (5.0 ms).
    - Enforces strict `model_exposure` tags:
      - `in_sample`: Rwandan training recordings (992 files).
      - `held_out_test`: Official Rwandan held-out evaluation test set (245 files) — **strictly protected**, never used for threshold calibration or rule tuning.
@@ -132,11 +132,15 @@ flowchart TD
    - Maintains `bird_activity_detected` and `environmental_noise_detected` as independent acoustic signals.
 
 6. **Validation & Auditing (`src/validation/validator.py`)**:
-   - 6 automated validation audits: schema integrity, taxonomy compliance, timestamp bounds, per-window audio duration and sample consistency (`real_samples + padding_samples == 48000`), temporal intersection integrity, and cross-stage consistency.
+   - 6 automated validation audits: schema integrity, taxonomy compliance, timestamp bounds, per-window audio duration and sample consistency ($\text{real\_samples} + \text{padding\_samples} == 48,000$, float tolerances $\le 10^{-4}$), temporal intersection integrity, and cross-stage consistency.
    - Rejects windows containing $< 0.50$s of real audio if classified as successfully inferred.
 
 7. **Stratified Evaluation (`src/evaluation/evaluator.py`)**:
-   - Computes coverage and abstention over `valid_processed_intervals`, strictly excluding insufficient-audio windows from the evaluation denominator.
+   - Computes coverage and abstention over the valid evaluation population:
+     $$\text{valid\_processed\_intervals} = \text{total\_intervals} - \text{excluded\_insufficient\_audio\_intervals} - \text{inference\_failure\_intervals}$$
+   - Enforces mathematical consistency: $\text{assigned} \le \text{valid}$, $\text{assigned} + \text{unassigned} == \text{valid}$, $\text{coverage} = \text{assigned} / \text{valid}$. Excluded intervals never inflate assigned counts or appear in class distributions. Multi-row annotations per interval are deduplicated.
+   - Retrieves canonical operating thresholds dynamically from initialized `RuleEngine` (`agreement_target_threshold: 0.40`), eliminating provenance discrepancies.
+   - Captures complete git provenance: commit hash, active branch, and working-tree cleanliness.
    - Generates independent metrics stratified across `in_sample`, `held_out_test`, and `external` splits.
    - Reports held-out test protection status with provenance (`run_identifier`, `code_commit`, `threshold_values`, and `configuration_snapshot`). Evaluator records `rules_or_thresholds_tuned_on_held_out_test: "not_verifiable_from_run_artifacts"`, maintaining strict policy enforcement.
 
@@ -227,7 +231,7 @@ biocase-audio-annotation-pipeline/
 │   │   └── validation/
 │   │       ├── __init__.py
 │   │       └── validator.py                  # Schema, timestamp, and taxonomy integrity verifier
-│   └── tests/                                # Comprehensive test suite (82 unit & integration tests)
+│   └── tests/                                # Comprehensive test suite (97 unit & integration tests)
 │       ├── test_birdnet_adapter.py
 │       ├── test_edge_impulse_verification.py
 │       ├── test_evaluator.py
@@ -256,6 +260,7 @@ biocase-audio-annotation-pipeline/
 │               ├── main.cpp                  # Custom IPC binary streaming inference runner
 │               └── main.cpp.original         # Original Edge Impulse reference runner
 └── tools/
+    ├── audit_pilot_phase2_8.py               # Standalone pilot audit tool verifying 8 core integrity assertions
     ├── benchmark_birdnet_threads.py          # Benchmark BirdNET thread and batch configurations
     ├── compare_pilot_predictions.py          # Prediction concordance and numerical verification
     └── validate_environmental_mixtures.py    # Multi-SNR synthetic mixture validation tool
@@ -331,19 +336,19 @@ python annotation_pipeline/scripts/run_pipeline.py inspect-model
 
 ### 2. Run Comprehensive Unit & Integration Tests
 
-Executes all 82 automated unit and integration tests:
+Executes all 97 automated unit and integration tests:
 
 ```bash
 python -m unittest discover -s annotation_pipeline/tests -p "test_*.py"
 ```
 
-### 3. Run Stratified Pilot Workflow
+### 3. Run Stratified Pilot Workflow (Phase 2.8)
 
 Runs an end-to-end pilot workflow on a representative subset of recordings:
 
 ```bash
 python annotation_pipeline/scripts/run_pipeline.py pilot \
-    --run-dir annotation_pipeline/runs/run_pilot_phase2_7 \
+    --run-dir annotation_pipeline/runs/run_pilot_phase2_8 \
     --count-per-group 3
 ```
 
@@ -353,7 +358,7 @@ Idempotently skips already computed predictions and resumes remaining pipeline s
 
 ```bash
 python annotation_pipeline/scripts/run_pipeline.py pilot \
-    --run-dir annotation_pipeline/runs/run_pilot_phase2_7 \
+    --run-dir annotation_pipeline/runs/run_pilot_phase2_8 \
     --resume
 ```
 
@@ -363,7 +368,7 @@ Validates schemas, taxonomy classes, per-window audio duration, and timestamp co
 
 ```bash
 python annotation_pipeline/scripts/run_pipeline.py validate \
-    --run-dir annotation_pipeline/runs/run_pilot_phase2_7
+    --run-dir annotation_pipeline/runs/run_pilot_phase2_8
 ```
 
 ### 6. Generate Quantitative Reports
@@ -372,10 +377,19 @@ Generates `pipeline_run_report.md` and `pipeline_run_summary.json` for a run:
 
 ```bash
 python annotation_pipeline/scripts/run_pipeline.py report \
-    --run-dir annotation_pipeline/runs/run_pilot_phase2_7
+    --run-dir annotation_pipeline/runs/run_pilot_phase2_8
 ```
 
-### 7. Run Full Pipeline
+### 7. Run Independent Pilot Audit Tool
+
+Audits pipeline run artifacts independently across 8 core integrity assertions:
+
+```bash
+python tools/audit_pilot_phase2_8.py \
+    --run-dir annotation_pipeline/runs/run_pilot_phase2_8
+```
+
+### 8. Run Full Pipeline
 
 Runs full pipeline execution over target recordings:
 
@@ -388,20 +402,20 @@ python annotation_pipeline/scripts/run_pipeline.py all \
 
 ## 9. Test Suite & Verification
 
-The test suite in `annotation_pipeline/tests/` verifies every pipeline component independently across 82 automated tests:
+The test suite in `annotation_pipeline/tests/` verifies every pipeline component independently across 97 automated tests:
 
 | Test Module | Coverage Scope |
 | :--- | :--- |
 | `test_taxonomy.py` (19 tests) | Validates exact 5-class target taxonomy, ensures forbidden classes are rejected, verifies Bee-eaters (*Merops*) map to `non_target_bird`, tests 90 Macaulay non-avian taxa and 9 anthropogenic classes whitelist, verifies unsupported labels remain unassigned, and tests avian common name keyword protection. |
 | `test_edge_impulse_verification.py` (2 tests) | Verifies `32768.0` scaling factor, MFE parameters, and exact numerical match between native 16-bit PCM WAV mode and streaming mode. |
-| `test_rwandan_adapter.py` (10 tests) | Verifies bounded audio slicing, exact 2 windows for 3.0s audio, sub-millisecond container jitter normalization, 0.50s minimum usable-audio policy, metadata extraction (`real_samples`, `padding_samples`, `window_real_duration_sec`, `valid_audio_fraction`), silent window inference, and boundary conditions (0.499s vs 0.50s). |
+| `test_rwandan_adapter.py` (11 tests) | Verifies bounded audio slicing, exact 2 windows for 3.0s audio, 5.0ms duration tolerance boundary tests, 0.50s minimum usable-audio policy, metadata extraction (`real_samples`, `padding_samples`, `window_real_duration_sec`, `valid_audio_fraction`), silent window inference, and boundary conditions (0.499s vs 0.50s). |
 | `test_birdnet_adapter.py` (6 tests) | Verifies BirdNET adapter instantiation, confidence preservation, exact whitelist label mapping, and explicit no-detection generation. |
 | `test_time_aligner.py` (9 tests) | Verifies asymmetric temporal window alignment (3.0s vs 1.5s), zero-duration interval rejection, actual boundary IoU calculation, empty intersection IoU = 0.0, and multi-candidate deduplication. |
 | `test_rule_engine.py` (11 tests) | Tests all 8 consensus rules (`R1` through `R8`), agreement criteria, disagreement handling, unassigned rationales, scene classification, and candidate bird evidence preservation. |
 | `test_source_aware_fusion.py` (6 tests) | Verifies provenance-aware consensus rules across distinct source collections and exposure groups. |
 | `test_mixed_acoustic_scenes.py` (4 tests) | Validates multi-species and mixed biophony/anthropogenic acoustic scene resolution, environmental triage, and evidence retention. |
-| `test_validator.py` (10 tests) | Audits all 6 validation checks: schema integrity, target taxonomy, timestamp bounds, per-window sample consistency (`real_samples + padding_samples == 48000`), rejecting $< 0.50$s windows marked `ok`, passing $< 0.50$s windows marked `insufficient_audio`, and cross-stage consistency. |
-| `test_evaluator.py` (3 tests) | Tests coverage and abstention rate calculations over `valid_processed_intervals`, stratified reporting, and held-out test provenance snapshot (`"not_verifiable_from_run_artifacts"`). |
+| `test_validator.py` (16 tests) | Audits all 6 validation checks: schema integrity, target taxonomy, timestamp bounds, per-window sample consistency (`real_samples + padding_samples == 48000`), float tolerances $\le 10^{-4}$, rejecting $< 0.50$s windows marked `ok`, passing $< 0.50$s windows marked `insufficient_audio`, and cross-stage consistency. |
+| `test_evaluator.py` (11 tests) | Tests coverage and abstention rate calculations over `valid_processed_intervals`, denominator exclusion of insufficient-audio and failures, interval deduplication, canonical threshold provenance, and held-out test provenance snapshot (`"not_verifiable_from_run_artifacts"`). |
 | `test_pipeline_integration.py` (2 tests) | End-to-end integration test creating synthetic inventories and verifying complete execution flow to output artifacts. |
 
 ---
@@ -417,6 +431,7 @@ The repository includes complete engineering reports documenting the iterative d
 - [`phase2_4_final_acceptance_report.md`](phase2_4_final_acceptance_report.md): Acceptance testing, species diagnostic profiles, BirdNET batch benchmarks, and environmental validation fixtures.
 - [`phase2_5_preproduction_report.md`](phase2_5_preproduction_report.md): Preproduction validation, source-aware model fusion, BirdNET directory batching, and multi-SNR environmental mixture validation.
 - [`phase2_7_code_review_hardening_report.md`](phase2_7_code_review_hardening_report.md): Follow-up code review hardening report detailing Rwandan bounded audio slicing, minimum usable-audio policy, validator window quality checks, BirdNET taxonomy whitelist refactoring, and evaluation provenance.
+- [`phase2_8_evaluation_and_audit_hardening_report.md`](phase2_8_evaluation_and_audit_hardening_report.md): Comprehensive evaluation integrity and audit hardening report documenting valid evaluation population denominator reconciliation, dynamic threshold provenance, strict validator audits, unified 5.0ms duration tolerance, 97-test suite expansion, and independent pilot audit verification.
 
 ---
 
