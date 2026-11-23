@@ -38,21 +38,24 @@ The pipeline maps all detections and recording segments into a canonical **5-cla
 | **1** | `red_billed_quelea` | *Quelea quelea* | Primary agricultural pest target |
 | **2** | `village_weaver` | *Ploceus cucullatus* | Major agricultural pest target |
 | **3** | `common_bulbul` | *Pycnonotus barbatus* | Co-occurring agricultural frugivore/pest target |
-| **4** | `non_target_bird` | All other avian species | Chubb's Cisticola, Common Waxbill, White-browed Robin-Chat, Yellow-fronted Canary, and all other genuine *Aves* |
-| **5** | `environment_sounds` | Recognized positive non-avian acoustic events | Recognized positive non-avian biophony (amphibians, insects, mammals) and 9 supported active anthropogenic/domestic sound events |
+| **4** | `non_target_bird` | All other avian species | Chubb's Cisticola, Common Waxbill, White-browed Robin-Chat, Yellow-fronted Canary, European Bee-eater, Blue-cheeked Bee-eater, and all genuine *Aves* |
+| **5** | `environment_sounds` | Recognized positive non-avian acoustic events | 90 verified Macaulay non-avian taxa (amphibians, insects, mammals in BirdNET 2024E) and 9 supported active anthropogenic/domestic sound events |
 
 ### Strict Classification Invariants
 
-- **No Status Conflation**: Operational flags such as `agreement`, `disagreement`, `single_model_support`, `no_detection`, and `inference_failed` are stored strictly as **metadata attributes**, never as target class labels.
+- **No Status Conflation**: Operational flags such as `agreement`, `disagreement`, `single_model_support`, `no_detection`, `insufficient_audio`, and `inference_failed` are stored strictly as **metadata attributes**, never as target class labels.
 - **Rwandan `Other` Background Class**: The Rwandan Edge Impulse model's `Other` class is a mixed background category encompassing both non-target birds and background noise. It is **never** automatically mapped to `environment_sounds` or `non_target_bird`.
-- **BirdNET 11 Non-Event Classes Split**:
+- **Bee-Eater & Avian Protection**: All Bee-eater species (*Merops apiaster*, *Merops persicus*, *Merops orientalis*, etc.) and all known avian species map to `non_target_bird` unless they are explicitly among the three focal target species.
+- **BirdNET Explicit Whitelist & Non-Avian Handling**:
   - **Auxiliary Training Classes (2 classes)**: `Noise_Noise` (index 3927, code `nocall`) and `Environmental_Environmental` (index 2152, code `envrnm`) are auxiliary background training tokens. They map to empty string `""` (unassigned/non-event) and never to `environment_sounds` or `non_target_bird`.
   - **Supported Active Non-Events (9 classes)**: `Dog_Dog` (1949), `Engine_Engine` (2143), `Fireworks_Fireworks` (2325), `Gun_Gun` (2609), `Human non-vocal` (2818), `Human vocal` (2819), `Human whistle` (2820), `Power tools` (4862), and `Siren` (5560) represent recognized positive acoustic events and map to `environment_sounds`.
-- **Avian Name Protection**: Avian species whose common English names contain environmental or animal keywords (e.g., *Rain Quail*, *Squirrel Cuckoo*, *Cricket Longtail*, *Green Catbird*, *Tawny Frogmouth*) are explicitly protected by word-boundary lookup and mapped to `non_target_bird`.
+  - **Verified Macaulay Non-Avian Taxa (90 classes)**: Exact mappings for verified non-avian animal vocalizations in BirdNET V2.4 (prefixed with `t-` in `eBird_taxonomy_codes_2024E.json`, e.g., Gray Wolf, American Bullfrog, Katydid) map to `environment_sounds`.
+  - **No Substring/Keyword Matching**: Broad keyword regex matching has been eliminated. Unsupported animal vocalizations and synthetic labels remain unassigned (`""`, `False`) rather than being incorrectly categorized as environmental noise.
+  - **Avian Name Keyword Protection**: Birds with animal or environmental substrings in their English common names (e.g., *Rain Quail*, *Bee Hummingbird*, *Cricket Longtail*, *Green Catbird*, *Tawny Frogmouth*) are explicitly protected and mapped to `non_target_bird`.
 - **Environment Sound Decision Logic**:
   - Positive environmental detections with confidence $\ge 0.40$ in purely environmental scenes are assigned to `environment_sounds` (`RULE_POSITIVE_ENVIRONMENT_ASSIGNED`).
   - Environmental detections below threshold ($< 0.40$) remain unassigned (`RULE_ENVIRONMENT_BELOW_CONFIDENCE`).
-  - Silence, uninformative noise, auxiliary tokens, and no-detection windows remain strictly unassigned (`RULE_NO_DETECTION`).
+  - Silence, uninformative noise, auxiliary tokens, and unassigned labels remain strictly unassigned (`RULE_NO_DETECTION`).
   - In mixed bird/environment scenes, bird activity takes precedence as the primary class, while environmental metadata is preserved.
 
 ---
@@ -61,24 +64,24 @@ The pipeline maps all detections and recording segments into a canonical **5-cla
 
 ```mermaid
 flowchart TD
-    A["Audio Recording Manifest (master_dataset_manifest)"] --> B["1. Manifest Ingestion & Provenance Tagging"]
-    B --> C["Audio Windowing & Preprocessing"]
+    A["Audio Recording Manifest (master_dataset_manifest)"] --> B["1. Manifest Ingestion & Duration Standardization"]
+    B --> C["Audio Windowing & Bounded Preprocessing"]
     
     C --> D1["BirdNET-Analyzer Adapter<br/>(3.0s Windows, 48 kHz, CPU Inference)"]
     C --> D2["Rwandan Standalone C++ Runner<br/>(1.5s Windows, 32 kHz, 16-bit PCM Scaling)"]
     
     D1 --> E1["BirdNET Predictions CSV"]
-    D2 --> E2["Rwandan Predictions CSV"]
+    D2 --> E2["Rwandan Predictions CSV<br/>(Real Samples, Padding, Durations)"]
     
-    E1 --> F["Temporal Alignment & IoU Aligner"]
+    E1 --> F["Temporal Alignment & IoU Aligner<br/>(Bounded Intersections, Zero-Overlap Guard)"]
     E2 --> F
     
-    F --> G["Model Comparator<br/>(Pairwise Window Concordance)"]
+    F --> G["Model Comparator<br/>(Pairwise Window Concordance & Evidence Retention)"]
     G --> H["Rule-Based Annotation Engine<br/>(8 Deterministic Rules R1-R8)"]
     
-    H --> I["Automated Annotations CSV"]
-    I --> J["Pipeline Validator<br/>(Schema, Timestamp, Taxonomy)"]
-    I --> K["Stratified Evaluator<br/>(Coverage, Abstention, Exposure)"]
+    H --> I["Automated Annotations CSV<br/>(Scene Types, Independent Bird & Noise Flags)"]
+    I --> J["Pipeline Validator<br/>(6 Audits: Schema, Timestamps, Per-Window Samples, Taxonomy)"]
+    I --> K["Stratified Evaluator<br/>(Valid-Processed Denominator, Held-Out Provenance)"]
     I --> L["Report Generator<br/>(Markdown & JSON Reports)"]
 ```
 
@@ -88,6 +91,7 @@ flowchart TD
 
 1. **Manifest Ingestion (`src/inventory/manifest_loader.py`)**:
    - Reads dataset manifests with validated `effective_duration_sec`.
+   - Normalizes minor sub-millisecond container jitter around 3.0s nominal duration.
    - Enforces strict `model_exposure` tags:
      - `in_sample`: Rwandan training recordings (992 files).
      - `held_out_test`: Official Rwandan held-out evaluation test set (245 files) — **strictly protected**, never used for threshold calibration or rule tuning.
@@ -95,22 +99,24 @@ flowchart TD
 
 2. **BirdNET Inference Adapter (`src/birdnet/birdnet_adapter.py`)**:
    - Sliding 3.0-second analysis windows with CPU execution.
-   - Batch directory execution and single-threaded CPU control to ensure deterministic results.
-   - Word-boundary taxonomy parsing matching scientific and common names.
+   - Deterministic single-threaded CPU control to ensure reproducible results.
+   - Exact whitelist taxonomy matching for 90 verified Macaulay non-avian taxa and 9 anthropogenic classes.
    - Generates explicit `no_detection` records for silent or sub-threshold intervals.
 
 3. **Rwandan Edge Impulse Adapter (`src/rwandan/rwandan_adapter.py`)**:
-   - Streams 1.5-second audio windows (48,000 samples @ 32,000 Hz) into the standalone C++ binary (`app.exe`) over high-throughput stdin/stdout IPC pipes.
-   - Multiplies float32 samples by `32768.0` and clips to $[-32768.0, 32767.0]$ to match signed 16-bit PCM expected by Edge Impulse MFE DSP.
-   - Returns all 8 raw output class probabilities and DSP/classification latency timings.
+   - Bounded audio slicing: `effective_sample_boundary = min(decoded_samples, manifest_max_samples)`. Samples beyond manifest effective duration are never passed to inference.
+   - A 3.0-second recording generates exactly two 1.5-second windows (48,000 samples @ 32 kHz), eliminating artificial tail windows.
+   - Tracks per-window `real_samples`, `padding_samples`, `valid_audio_fraction`, and `window_real_duration_sec`.
+   - Minimum usable-audio policy: Incomplete final windows with $< 0.50$s (16,000 samples) of real audio are explicitly marked `status = "insufficient_audio"` and rejected from model inference.
+   - Streams 1.5-second audio windows into the standalone C++ binary (`app.exe`) over high-throughput stdin/stdout IPC pipes.
+   - Scales float32 samples by `32768.0` and clips to $[-32768.0, 32767.0]$ to match signed 16-bit PCM expected by Edge Impulse MFE DSP.
 
-4. **Temporal Alignment & Deduplication (`src/comparison/time_aligner.py`)**:
-   - Calculates temporal overlap between 3.0s BirdNET windows and 1.5s Rwandan windows:
+4. **Temporal Alignment & Comparison (`src/comparison/time_aligner.py` & `src/comparison/model_comparator.py`)**:
+   - Calculates temporal overlap between 3.0s BirdNET windows and 1.5s Rwandan windows using actual bounded audio time boundaries:
      $$\text{overlap} = \max(0, \min(t_{1,\text{end}}, t_{2,\text{end}}) - \max(t_{1,\text{start}}, t_{2,\text{start}}))$$
      $$\text{IoU} = \frac{\text{overlap}}{\max(t_{1,\text{end}}, t_{2,\text{end}}) - \min(t_{1,\text{start}}, t_{2,\text{start}})}$$
-     $$\text{Coverage}_{\text{shorter}} = \frac{\text{overlap}}{\min(d_1, d_2)}$$
-   - For a 1.5s Rwandan window fully enclosed in a 3.0s BirdNET window, shorter-window coverage is exactly $1.0$ (100%), and IoU is $0.50$.
-   - Multi-candidate resolution prioritizes agreements, followed by highest confidence.
+   - Rejects zero-duration intervals and returns $\text{IoU} = 0.0$ for empty intersections.
+   - Excludes insufficient-audio windows from model agreement statistics.
 
 5. **Consensus Rule Engine (`src/annotation/rule_engine.py`)**:
    - Evaluates window pairs using 8 deterministic rules:
@@ -122,16 +128,17 @@ flowchart TD
      - `R6 (rule_single_model_support)`: High confidence in one model, silence in the other $\rightarrow$ Conditional on strict single-model threshold ($> 0.70$).
      - `R7 (rule_neither_detection)`: Neither model detects bird activity $\rightarrow$ `unassigned` (`no_detection`).
      - `R8 (rule_inference_failure)`: Audio decoding or process failure $\rightarrow$ `unassigned` (`inference_failed`).
+   - Distinguishes raw candidate evidence from accepted detections. Preserves low-confidence bird candidates without demoting scenes to `quiet_background`.
+   - Maintains `bird_activity_detected` and `environmental_noise_detected` as independent acoustic signals.
 
 6. **Validation & Auditing (`src/validation/validator.py`)**:
-   - Verifies 100% adherence to the 5 target taxonomy classes.
-   - Ensures no forbidden classes (`present`, `absent`, `uncertain`, `other`) appear as targets.
-   - Audits timestamp boundaries: $0 \le t_{\text{start}} < t_{\text{end}} \le \text{duration}$.
+   - 6 automated validation audits: schema integrity, taxonomy compliance, timestamp bounds, per-window audio duration and sample consistency (`real_samples + padding_samples == 48000`), temporal intersection integrity, and cross-stage consistency.
+   - Rejects windows containing $< 0.50$s of real audio if classified as successfully inferred.
 
 7. **Stratified Evaluation (`src/evaluation/evaluator.py`)**:
-   - Calculates coverage ($\frac{N_{\text{assigned}}}{N_{\text{total}}}$) and abstention rate ($\frac{N_{\text{unassigned}}}{N_{\text{total}}}$).
+   - Computes coverage and abstention over `valid_processed_intervals`, strictly excluding insufficient-audio windows from the evaluation denominator.
    - Generates independent metrics stratified across `in_sample`, `held_out_test`, and `external` splits.
-   - Explicitly records the absence of segment-level human-verified ground truth to prevent false claims of model validation.
+   - Reports held-out test protection status with provenance (`run_identifier`, `code_commit`, `threshold_values`, and `configuration_snapshot`). Evaluator records `rules_or_thresholds_tuned_on_held_out_test: "not_verifiable_from_run_artifacts"`, maintaining strict policy enforcement.
 
 ---
 
@@ -185,6 +192,7 @@ biocase-audio-annotation-pipeline/
 ├── phase2_3_dataset_readiness_report.md      # Phase 2.3 taxonomy hardening and pilot verification
 ├── phase2_4_final_acceptance_report.md       # Phase 2.4 acceptance, batching and environmental tests
 ├── phase2_5_preproduction_report.md          # Phase 2.5 preproduction verification and fusion
+├── phase2_7_code_review_hardening_report.md  # Phase 2.7 code review and audit hardening report
 ├── annotation_pipeline/
 │   ├── README.md                             # Pipeline-specific technical guide
 │   ├── config/
@@ -219,7 +227,7 @@ biocase-audio-annotation-pipeline/
 │   │   └── validation/
 │   │       ├── __init__.py
 │   │       └── validator.py                  # Schema, timestamp, and taxonomy integrity verifier
-│   └── tests/                                # Comprehensive test suite (51 unit & integration tests)
+│   └── tests/                                # Comprehensive test suite (82 unit & integration tests)
 │       ├── test_birdnet_adapter.py
 │       ├── test_edge_impulse_verification.py
 │       ├── test_evaluator.py
@@ -230,6 +238,7 @@ biocase-audio-annotation-pipeline/
 │       ├── test_source_aware_fusion.py
 │       ├── test_taxonomy.py
 │       ├── test_time_aligner.py
+│       ├── test_validator.py
 │       └── fixtures/                         # Environmental sound fixture scripts and benchmarks
 │           ├── download_fixtures.py
 │           ├── validate_environmental_sounds.py
@@ -322,7 +331,7 @@ python annotation_pipeline/scripts/run_pipeline.py inspect-model
 
 ### 2. Run Comprehensive Unit & Integration Tests
 
-Executes all 51 automated unit and integration tests:
+Executes all 82 automated unit and integration tests:
 
 ```bash
 python -m unittest discover -s annotation_pipeline/tests -p "test_*.py"
@@ -334,7 +343,7 @@ Runs an end-to-end pilot workflow on a representative subset of recordings:
 
 ```bash
 python annotation_pipeline/scripts/run_pipeline.py pilot \
-    --run-dir annotation_pipeline/runs/pilot_run \
+    --run-dir annotation_pipeline/runs/run_pilot_phase2_7 \
     --count-per-group 3
 ```
 
@@ -344,17 +353,17 @@ Idempotently skips already computed predictions and resumes remaining pipeline s
 
 ```bash
 python annotation_pipeline/scripts/run_pipeline.py pilot \
-    --run-dir annotation_pipeline/runs/pilot_run \
+    --run-dir annotation_pipeline/runs/run_pilot_phase2_7 \
     --resume
 ```
 
 ### 5. Validate Output Annotations
 
-Validates schemas, taxonomy classes, and timestamp constraints on an existing run directory:
+Validates schemas, taxonomy classes, per-window audio duration, and timestamp constraints on an existing run directory:
 
 ```bash
 python annotation_pipeline/scripts/run_pipeline.py validate \
-    --run-dir annotation_pipeline/runs/pilot_run
+    --run-dir annotation_pipeline/runs/run_pilot_phase2_7
 ```
 
 ### 6. Generate Quantitative Reports
@@ -363,7 +372,7 @@ Generates `pipeline_run_report.md` and `pipeline_run_summary.json` for a run:
 
 ```bash
 python annotation_pipeline/scripts/run_pipeline.py report \
-    --run-dir annotation_pipeline/runs/pilot_run
+    --run-dir annotation_pipeline/runs/run_pilot_phase2_7
 ```
 
 ### 7. Run Full Pipeline
@@ -379,26 +388,27 @@ python annotation_pipeline/scripts/run_pipeline.py all \
 
 ## 9. Test Suite & Verification
 
-The test suite in `annotation_pipeline/tests/` verifies every pipeline component independently:
+The test suite in `annotation_pipeline/tests/` verifies every pipeline component independently across 82 automated tests:
 
 | Test Module | Coverage Scope |
 | :--- | :--- |
-| `test_taxonomy.py` | Validates exact 5-class target taxonomy, ensures forbidden classes (`present`, `absent`, `uncertain`, `other`) are rejected, and tests avian exception matching. |
-| `test_edge_impulse_verification.py` | Verifies `32768.0` scaling factor, MFE parameters, and exact numerical match between native 16-bit PCM WAV mode and streaming mode. |
-| `test_rwandan_adapter.py` | Verifies binary streaming IPC protocol, metadata extraction, silent window inference, and output formats. |
-| `test_birdnet_adapter.py` | Verifies BirdNET adapter instantiation, confidence preservation, word-boundary label mapping, and explicit no-detection generation. |
-| `test_time_aligner.py` | Verifies asymmetric temporal window alignment (3.0s vs 1.5s), IoU calculations, shorter-window coverage, and multi-candidate deduplication. |
-| `test_rule_engine.py` | Tests all 8 consensus rules (`R1` through `R8`), agreement criteria, disagreement handling, and unassigned status rationales. |
-| `test_source_aware_fusion.py` | Verifies provenance-aware consensus rules across distinct source collections and exposure groups. |
-| `test_mixed_acoustic_scenes.py` | Validates multi-species and mixed biophony/anthropogenic acoustic scene resolution and environmental triage. |
-| `test_evaluator.py` | Tests coverage and abstention rate calculations, stratified reporting, and test set protection. |
-| `test_pipeline_integration.py` | End-to-end integration test creating synthetic inventories and verifying complete execution flow to output artifacts. |
+| `test_taxonomy.py` (19 tests) | Validates exact 5-class target taxonomy, ensures forbidden classes are rejected, verifies Bee-eaters (*Merops*) map to `non_target_bird`, tests 90 Macaulay non-avian taxa and 9 anthropogenic classes whitelist, verifies unsupported labels remain unassigned, and tests avian common name keyword protection. |
+| `test_edge_impulse_verification.py` (2 tests) | Verifies `32768.0` scaling factor, MFE parameters, and exact numerical match between native 16-bit PCM WAV mode and streaming mode. |
+| `test_rwandan_adapter.py` (10 tests) | Verifies bounded audio slicing, exact 2 windows for 3.0s audio, sub-millisecond container jitter normalization, 0.50s minimum usable-audio policy, metadata extraction (`real_samples`, `padding_samples`, `window_real_duration_sec`, `valid_audio_fraction`), silent window inference, and boundary conditions (0.499s vs 0.50s). |
+| `test_birdnet_adapter.py` (6 tests) | Verifies BirdNET adapter instantiation, confidence preservation, exact whitelist label mapping, and explicit no-detection generation. |
+| `test_time_aligner.py` (9 tests) | Verifies asymmetric temporal window alignment (3.0s vs 1.5s), zero-duration interval rejection, actual boundary IoU calculation, empty intersection IoU = 0.0, and multi-candidate deduplication. |
+| `test_rule_engine.py` (11 tests) | Tests all 8 consensus rules (`R1` through `R8`), agreement criteria, disagreement handling, unassigned rationales, scene classification, and candidate bird evidence preservation. |
+| `test_source_aware_fusion.py` (6 tests) | Verifies provenance-aware consensus rules across distinct source collections and exposure groups. |
+| `test_mixed_acoustic_scenes.py` (4 tests) | Validates multi-species and mixed biophony/anthropogenic acoustic scene resolution, environmental triage, and evidence retention. |
+| `test_validator.py` (10 tests) | Audits all 6 validation checks: schema integrity, target taxonomy, timestamp bounds, per-window sample consistency (`real_samples + padding_samples == 48000`), rejecting $< 0.50$s windows marked `ok`, passing $< 0.50$s windows marked `insufficient_audio`, and cross-stage consistency. |
+| `test_evaluator.py` (3 tests) | Tests coverage and abstention rate calculations over `valid_processed_intervals`, stratified reporting, and held-out test provenance snapshot (`"not_verifiable_from_run_artifacts"`). |
+| `test_pipeline_integration.py` (2 tests) | End-to-end integration test creating synthetic inventories and verifying complete execution flow to output artifacts. |
 
 ---
 
 ## 10. Technical Reports & Provenance
 
-The repository includes complete engineering reports documenting the iterative design, scaling correction, taxonomy hardening, and preproduction verification phases:
+The repository includes complete engineering reports documenting the iterative design, scaling correction, taxonomy hardening, preproduction verification, and code review hardening phases:
 
 - [`phase2_verification_report.md`](phase2_verification_report.md): Initial verification report identifying the Edge Impulse $-52\text{ dB}$ MFE noise floor collapse and proving the `32768.0` scaling factor correction.
 - [`phase2_1_verification_report.md`](phase2_1_verification_report.md): Implementation of idempotent execution, checkpoint resuming, and execution benchmarking.
@@ -406,6 +416,7 @@ The repository includes complete engineering reports documenting the iterative d
 - [`phase2_3_dataset_readiness_report.md`](phase2_3_dataset_readiness_report.md): Hardening of environmental sound taxonomy, non-avian keyword isolation, and stratified 21-recording pilot.
 - [`phase2_4_final_acceptance_report.md`](phase2_4_final_acceptance_report.md): Acceptance testing, species diagnostic profiles, BirdNET batch benchmarks, and environmental validation fixtures.
 - [`phase2_5_preproduction_report.md`](phase2_5_preproduction_report.md): Preproduction validation, source-aware model fusion, BirdNET directory batching, and multi-SNR environmental mixture validation.
+- [`phase2_7_code_review_hardening_report.md`](phase2_7_code_review_hardening_report.md): Follow-up code review hardening report detailing Rwandan bounded audio slicing, minimum usable-audio policy, validator window quality checks, BirdNET taxonomy whitelist refactoring, and evaluation provenance.
 
 ---
 

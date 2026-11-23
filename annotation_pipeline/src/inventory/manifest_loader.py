@@ -93,6 +93,8 @@ class ManifestLoader:
                 eff_dur_str = row.get("effective_duration_sec") or row.get("duration_sec") or "0.0"
                 try:
                     effective_duration = float(eff_dur_str)
+                    if src == "rwandan_edge_impulse" and abs(effective_duration - 3.0) < 0.01:
+                        effective_duration = 3.0
                 except ValueError:
                     effective_duration = 0.0
 

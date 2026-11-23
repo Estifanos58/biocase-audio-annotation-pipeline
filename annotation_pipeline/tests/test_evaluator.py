@@ -140,5 +140,28 @@ class TestPipelineEvaluator(unittest.TestCase):
         self.assertAlmostEqual(overall["coverage"], 2 / 3, places=3)
 
 
+    def test_held_out_test_protection_provenance_and_unverifiable_flag(self):
+        """Verifies held_out_test reporting distinguishes declared policy from provenance and uses 'not_verifiable_from_run_artifacts'."""
+        evaluator = PipelineEvaluator(self.test_dir)
+        report = evaluator.run_evaluation()
+
+        prot = report["held_out_test_protection"]
+        self.assertEqual(prot["policy_status"], "strictly_protected")
+        self.assertEqual(prot["status"], "strictly_protected")
+        self.assertIn("declared_policy", prot)
+        self.assertEqual(prot["rules_or_thresholds_tuned_on_held_out_test"], "not_verifiable_from_run_artifacts")
+        self.assertEqual(prot["historical_tuning_verification"], "not_verifiable_from_run_artifacts")
+
+        # Provenance snapshot
+        self.assertIn("provenance", prot)
+        prov = prot["provenance"]
+        self.assertIn("run_identifier", prov)
+        self.assertIn("code_commit", prov)
+        self.assertIn("threshold_values", prov)
+        self.assertEqual(prov["threshold_values"]["single_model_target_threshold"], 0.70)
+        self.assertEqual(prov["threshold_values"]["both_models_target_threshold"], 0.50)
+        self.assertEqual(prov["threshold_values"]["rwandan_min_usable_audio_sec"], 0.50)
+
+
 if __name__ == "__main__":
     unittest.main()

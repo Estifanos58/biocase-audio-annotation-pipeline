@@ -157,6 +157,8 @@ class PipelineOrchestrator:
 
         cfg_file = config_path or default_cfg_path
         tax_file = taxonomy_path or default_tax_path
+        self.config_path = cfg_file
+        self.taxonomy_path = tax_file
 
         with open(cfg_file, "r", encoding="utf-8") as f:
             self.config = json.load(f)
@@ -412,6 +414,7 @@ class PipelineOrchestrator:
                             real_samples=int(r.get("real_samples", 48000 - pad_samples)),
                             actual_duration_sec=float(r.get("actual_duration_sec", r["end_sec"])),
                             valid_audio_fraction=float(r.get("valid_audio_fraction", (48000 - pad_samples) / 48000.0)),
+                            window_real_duration_sec=float(r.get("window_real_duration_sec", float(r.get("real_samples", 48000 - pad_samples)) / 32000.0)),
                         )
                     )
             logger.info("Resuming Rwandan: %d recordings already completed", len(completed_ids))
@@ -551,6 +554,7 @@ class PipelineOrchestrator:
                     real_samples=int(r.get("real_samples", 48000 - pad_samples)),
                     actual_duration_sec=float(r.get("actual_duration_sec", r["end_sec"])),
                     valid_audio_fraction=float(r.get("valid_audio_fraction", (48000 - pad_samples) / 48000.0)),
+                    window_real_duration_sec=float(r.get("window_real_duration_sec", float(r.get("real_samples", 48000 - pad_samples)) / 32000.0)),
                 )
                 r_by_rec.setdefault(p.recording_id, []).append(p)
 
@@ -673,7 +677,7 @@ class PipelineOrchestrator:
             logger.info("[Dry Run] Skipping evaluation stage.")
             return {}
         logger.info("Running evaluation stage...")
-        evaluator = PipelineEvaluator(self.run_dir)
+        evaluator = PipelineEvaluator(self.run_dir, config_path=self.config_path)
         report = evaluator.run_evaluation()
         logger.info("Evaluation complete. Report generated at %s", os.path.join(self.final_dir, "evaluation_report.json"))
         return report

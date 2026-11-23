@@ -34,30 +34,28 @@ BIRDNET_TARGET_MAP = {
     "common bulbul": "common_bulbul",
 }
 
-# 9 Supported Anthropogenic and Domestic Active Non-Event Classes
+# 9 Supported Anthropogenic and Domestic Active Non-Event Classes in BirdNET V2.4
 SUPPORTED_ENVIRONMENTAL_CLASSES = {
     "engine",
+    "engine_engine",
     "power tools",
+    "power tools_power tools",
     "human vocal",
+    "human vocal_human vocal",
     "human non-vocal",
+    "human non-vocal_human non-vocal",
     "human whistle",
+    "human whistle_human whistle",
     "dog",
+    "dog_dog",
     "fireworks",
+    "fireworks_fireworks",
+    "gun",
+    "gun_gun",
+    "gunshot",
     "gunshot, gunfire",
     "siren",
-}
-
-# Non-avian supported active sound labels / keywords in BirdNET V2.4
-# Note: Auxiliary training tokens (Noise_Noise, Environmental_Environmental) are excluded
-NON_AVIAN_KEYWORDS = {
-    # 9 Supported Anthropogenic and Domestic Active Non-Event Classes
-    "human", "engine", "siren", "gunshot", "gun", "dog", "fireworks", "power tools",
-    # Amphibians (frogs, toads, spadefoots, chorus frogs) from Macaulay non-avian catalog
-    "frog", "toad", "treefrog", "bullfrog", "spadefoot", "chorus frog", "peeper",
-    # Insects (crickets, katydids, cicadas, bees) from Macaulay non-avian catalog
-    "cricket", "katydid", "cicada",
-    # Mammals (squirrels, chipmunks, monkey, deer, wolf, coyote) from Macaulay non-avian catalog
-    "squirrel", "chipmunk", "monkey", "deer", "wolf", "coyote",
+    "siren_siren",
 }
 
 # Auxiliary training tokens and non-event classes in BirdNET V2.4
@@ -222,27 +220,11 @@ class BirdNetAdapter:
         if sci_lower in KNOWN_AVIAN_SPECIES or com_lower in KNOWN_AVIAN_SPECIES:
             return "non_target_bird", False
 
-        # 4. Explicit environmental sound whitelist
+        # 4. Explicit environmental sound whitelist (exact matches to supported classes or verified non-avian taxonomy)
         if sci_lower in ENVIRONMENTAL_WHITELIST or com_lower in ENVIRONMENTAL_WHITELIST:
             return "environment_sounds", False
 
-        for kw in NON_AVIAN_KEYWORDS:
-            pattern = rf"\b{re.escape(kw)}\b"
-            if re.search(pattern, com_lower) or re.search(pattern, sci_lower):
-                if not _is_bee_eater(sci_lower, com_lower):
-                    return "environment_sounds", False
-
-        # 5. Unknown / unrecognized labels -> do not guess!
-        return "", False
-
-        # 6. If catalog was loaded and label is not recognized: DO NOT GUESS! Preserve as unassigned.
-        if KNOWN_AVIAN_SPECIES:
-            return "", False
-
-        # Fallback only if catalog failed to load: check if binomial
-        if len(sci_lower.split()) == 2:
-            return "non_target_bird", False
-
+        # 5. Unknown / unsupported labels -> do not guess; preserve as unassigned.
         return "", False
 
     def _parse_results_csv(

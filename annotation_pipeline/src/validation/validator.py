@@ -265,25 +265,45 @@ class PipelineValidator:
                 status = row.get("status", "ok")
                 try:
                     real_samples = int(row.get("real_samples", 48000))
+                    pad_samples = int(row.get("padding_samples", 0))
                     actual_dur = float(row.get("actual_duration_sec", 1.5))
                     valid_frac = float(row.get("valid_audio_fraction", 1.0))
+                    if "window_real_duration_sec" in row and row["window_real_duration_sec"]:
+                        win_real_dur = float(row["window_real_duration_sec"])
+                    else:
+                        win_real_dur = round(real_samples / 32000.0, 4)
 
-                    if real_samples <= 0:
+                    if status != "inference_failed" and real_samples <= 0:
                         issues.append(f"Row {idx} ({rec_id}): Non-positive real_samples ({real_samples})")
                     if actual_dur <= 0.0:
                         issues.append(f"Row {idx} ({rec_id}): Non-positive actual_duration_sec ({actual_dur})")
                     if valid_frac < 0.0 or valid_frac > 1.0:
                         issues.append(f"Row {idx} ({rec_id}): valid_audio_fraction out of bounds ({valid_frac})")
 
-                    # Check minimum usable-audio policy (0.50s / 16000 samples)
-                    if actual_dur < 0.50:
-                        if status != "insufficient_audio":
-                            issues.append(f"Row {idx} ({rec_id}): Underfilled window ({actual_dur:.3f}s < 0.50s) classified as '{status}' instead of 'insufficient_audio'")
+                    # Internal metadata consistency check
+                    if real_samples + pad_samples != 48000 and status != "inference_failed":
+                        issues.append(
+                            f"Row {idx} ({rec_id}): Inconsistent window samples (real={real_samples} + pad={pad_samples} != 48000)"
+                        )
+                    if abs(valid_frac - (real_samples / 48000.0)) > 0.01 and status != "inference_failed":
+                        issues.append(
+                            f"Row {idx} ({rec_id}): Inconsistent valid_audio_fraction ({valid_frac} vs expected {real_samples / 48000.0:.4f})"
+                        )
+
+                    # Check minimum usable-audio policy (0.50s / 16000 samples) on PER-WINDOW basis
+                    if win_real_dur < 0.50 or real_samples < 16000:
+                        if status not in ("insufficient_audio", "inference_failed"):
+                            issues.append(
+                                f"Row {idx} ({rec_id}): Underfilled window ({win_real_dur:.3f}s / {real_samples} samples < 0.50s) "
+                                f"classified as '{status}' instead of 'insufficient_audio'"
+                            )
                     if status == "insufficient_audio":
                         win_score = float(row.get("winning_score", 0.0))
                         win_cls = row.get("winning_class", "")
-                        if win_score > 0.0 or win_cls != "none":
-                            issues.append(f"Row {idx} ({rec_id}): insufficient_audio has non-zero predictions (class={win_cls}, score={win_score})")
+                        if win_score > 0.0 or (win_cls and win_cls != "none"):
+                            issues.append(
+                                f"Row {idx} ({rec_id}): insufficient_audio has non-zero predictions (class={win_cls}, score={win_score})"
+                            )
                 except ValueError:
                     issues.append(f"Row {idx} ({rec_id}): Malformed audit metrics")
 

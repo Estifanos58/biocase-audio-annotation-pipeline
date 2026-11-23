@@ -212,6 +212,103 @@ class TestPipelineValidator(unittest.TestCase):
         self.assertFalse(cons_check["passed"])
         self.assertTrue(any("pure_bird demoted to quiet_background" in issue for issue in cons_check["sample_issues"]))
 
+    def test_thirty_second_recording_with_underfilled_window_fails(self):
+        """Regression Test: A 30s recording with a 0.015s final window marked status='ok' must fail validation."""
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
+            ])
+            w.writeheader()
+            # 30-second recording with a final window having only 0.015s (480 samples) of real audio, marked status='ok'
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "28.5", "end_sec": "28.515",
+                "winning_class": "Other", "winning_score": "1.0", "mapped_target_class": "",
+                "bulbul_score": "0.0", "other_score": "1.0", "red_billed_quelea_score": "0.0",
+                "real_samples": "480", "padding_samples": "47520",
+                "actual_duration_sec": "30.0", "window_real_duration_sec": "0.015",
+                "valid_audio_fraction": "0.01", "status": "ok"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        r_check = report.details["rwandan_validation"]
+        self.assertFalse(r_check["passed"])
+        self.assertTrue(any("Underfilled window" in issue for issue in r_check["sample_issues"]))
+
+    def test_underfilled_window_marked_insufficient_audio_passes(self):
+        """Regression Test: A 0.015s window marked 'insufficient_audio' with zero scores passes window quality checks."""
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "28.5", "end_sec": "28.515",
+                "winning_class": "none", "winning_score": "0.0", "mapped_target_class": "",
+                "bulbul_score": "0.0", "other_score": "0.0", "red_billed_quelea_score": "0.0",
+                "real_samples": "480", "padding_samples": "47520",
+                "actual_duration_sec": "30.0", "window_real_duration_sec": "0.015",
+                "valid_audio_fraction": "0.01", "status": "insufficient_audio"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        r_check = report.details["rwandan_validation"]
+        self.assertTrue(r_check["passed"], f"Expected rwandan_validation to pass, but issues found: {r_check.get('sample_issues')}")
+
+    def test_legitimate_half_second_window_passes(self):
+        """Regression Test: Exactly 0.50s (16,000 samples) window marked status='ok' passes validation."""
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "0.0", "end_sec": "0.5",
+                "winning_class": "Bulbul", "winning_score": "0.85", "mapped_target_class": "common_bulbul",
+                "bulbul_score": "0.85", "other_score": "0.15", "red_billed_quelea_score": "0.0",
+                "real_samples": "16000", "padding_samples": "32000",
+                "actual_duration_sec": "0.5", "window_real_duration_sec": "0.5",
+                "valid_audio_fraction": "0.3333", "status": "ok"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        r_check = report.details["rwandan_validation"]
+        self.assertTrue(r_check["passed"], f"Expected 0.50s window to pass, but got: {r_check.get('sample_issues')}")
+
+    def test_window_metadata_inconsistency_fails(self):
+        """Regression Test: Inconsistent real_samples + padding_samples != 48000 fails validation."""
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "0.0", "end_sec": "1.5",
+                "winning_class": "Bulbul", "winning_score": "0.85", "mapped_target_class": "common_bulbul",
+                "bulbul_score": "0.85", "other_score": "0.15", "red_billed_quelea_score": "0.0",
+                "real_samples": "30000", "padding_samples": "0",  # Inconsistent: 30000 + 0 != 48000
+                "actual_duration_sec": "1.5", "window_real_duration_sec": "0.9375",
+                "valid_audio_fraction": "0.625", "status": "ok"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        r_check = report.details["rwandan_validation"]
+        self.assertFalse(r_check["passed"])
+        self.assertTrue(any("Inconsistent window samples" in issue for issue in r_check["sample_issues"]))
+
 
 if __name__ == "__main__":
     unittest.main()

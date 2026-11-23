@@ -209,5 +209,99 @@ class TestRwandanAdapter(unittest.TestCase):
             self.adapter.stop_runner()
 
 
+    def test_window_generation_2_75s_manifest_with_3s_decoded_audio(self):
+        """Regression Test: 2.75s manifest with 3.0s decoded audio bounds window 1 to exactly 1.25s real audio, never passing extra samples."""
+        self.adapter.start_runner()
+        try:
+            # 3.0s audio decoded (96,000 samples), but manifest says 2.75s
+            wav = self._create_temp_wav(3.0, 32000)
+            preds = self.adapter.process_recording(
+                recording_id="rec_2_75s_manifest",
+                file_path="test_2_75s_manifest.wav",
+                absolute_file_path=wav,
+                model_exposure="external",
+                effective_duration_sec=2.75,
+            )
+            os.remove(wav)
+            self.assertEqual(len(preds), 2)
+            self.assertEqual(preds[0].start_sec, 0.0)
+            self.assertEqual(preds[0].end_sec, 1.5)
+            self.assertEqual(preds[0].real_samples, 48000)
+            self.assertEqual(preds[0].status, "ok")
+
+            # Second window must be bounded to 2.75s - 1.5s = 1.25s real audio (40,000 samples)
+            self.assertEqual(preds[1].start_sec, 1.5)
+            self.assertEqual(preds[1].end_sec, 2.75)
+            self.assertEqual(preds[1].real_samples, 40000, "Window 1 must contain exactly 1.25s (40,000 samples), not 1.5s")
+            self.assertEqual(preds[1].padding_samples, 8000)
+            self.assertEqual(preds[1].window_real_duration_sec, 1.25)
+            self.assertEqual(preds[1].status, "ok")
+        finally:
+            self.adapter.stop_runner()
+
+    def test_decoded_shorter_than_manifest_never_fabricates_samples(self):
+        """Regression Test: Decoded audio (2.0s) shorter than manifest (3.0s) never fabricates missing samples."""
+        self.adapter.start_runner()
+        try:
+            wav = self._create_temp_wav(2.0, 32000)
+            preds = self.adapter.process_recording(
+                recording_id="rec_shorter_decoded",
+                file_path="test_shorter_decoded.wav",
+                absolute_file_path=wav,
+                model_exposure="external",
+                effective_duration_sec=3.0,  # Manifest claims 3.0s, but file is 2.0s
+            )
+            os.remove(wav)
+            self.assertEqual(len(preds), 2)
+            self.assertEqual(preds[0].real_samples, 48000)
+            self.assertEqual(preds[0].end_sec, 1.5)
+            # Window 1 only has remaining 0.5s (16,000 samples), NOT fabricated 1.5s
+            self.assertEqual(preds[1].start_sec, 1.5)
+            self.assertEqual(preds[1].end_sec, 2.0)
+            self.assertEqual(preds[1].real_samples, 16000)
+            self.assertEqual(preds[1].padding_samples, 32000)
+            self.assertEqual(preds[1].window_real_duration_sec, 0.5)
+            self.assertEqual(preds[1].status, "ok")
+        finally:
+            self.adapter.stop_runner()
+
+    def test_boundary_cases_at_0_499s_and_0_50s(self):
+        """Regression Test: Boundary test at 0.499s (insufficient) and exactly 0.50s (legitimate partial window)."""
+        self.adapter.start_runner()
+        try:
+            # 0.499s (15,968 samples < 16,000)
+            wav_under = self._create_temp_wav(0.499, 32000)
+            preds_under = self.adapter.process_recording(
+                recording_id="rec_0_499s",
+                file_path="test_0_499s.wav",
+                absolute_file_path=wav_under,
+                model_exposure="external",
+                effective_duration_sec=0.499,
+            )
+            os.remove(wav_under)
+            self.assertEqual(len(preds_under), 1)
+            self.assertEqual(preds_under[0].status, "insufficient_audio")
+            self.assertEqual(preds_under[0].winning_class, "none")
+            self.assertEqual(preds_under[0].winning_score, 0.0)
+
+            # Exactly 0.50s (16,000 samples)
+            wav_exact = self._create_temp_wav(0.50, 32000)
+            preds_exact = self.adapter.process_recording(
+                recording_id="rec_0_50s",
+                file_path="test_0_50s.wav",
+                absolute_file_path=wav_exact,
+                model_exposure="external",
+                effective_duration_sec=0.50,
+            )
+            os.remove(wav_exact)
+            self.assertEqual(len(preds_exact), 1)
+            self.assertEqual(preds_exact[0].status, "ok")
+            self.assertEqual(preds_exact[0].real_samples, 16000)
+            self.assertEqual(preds_exact[0].padding_samples, 32000)
+            self.assertEqual(preds_exact[0].window_real_duration_sec, 0.50)
+        finally:
+            self.adapter.stop_runner()
+
+
 if __name__ == "__main__":
     unittest.main()

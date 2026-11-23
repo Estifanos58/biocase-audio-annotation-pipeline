@@ -42,8 +42,9 @@ class ExposureMetrics:
 
 
 class PipelineEvaluator:
-    def __init__(self, run_dir: str):
+    def __init__(self, run_dir: str, config_path: Optional[str] = None):
         self.run_dir = run_dir
+        self.config_path = config_path
         self.annotations_path = os.path.join(run_dir, "final", "automated_annotations.csv")
         self.inventory_path = os.path.join(run_dir, "inventory", "inventory.csv")
 
@@ -87,6 +88,60 @@ class PipelineEvaluator:
         )
         total_valid = total_intervals - total_insufficient - total_failures
 
+        # Capture git commit provenance
+        git_commit = "unknown"
+        try:
+            import subprocess
+            res = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0:
+                git_commit = res.stdout.strip()
+        except Exception:
+            pass
+
+        # Load configuration snapshot and thresholds
+        cfg_snapshot = {}
+        target_cfg_path = self.config_path
+        if not target_cfg_path or not os.path.exists(target_cfg_path):
+            candidates = [
+                os.path.join(self.run_dir, "config", "pipeline_config.json"),
+                os.path.join(os.getcwd(), "annotation_pipeline", "config", "pipeline_config.json"),
+                os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "config", "pipeline_config.json"),
+            ]
+            for c in candidates:
+                if os.path.exists(c):
+                    target_cfg_path = c
+                    break
+
+        if target_cfg_path and os.path.exists(target_cfg_path):
+            try:
+                with open(target_cfg_path, "r", encoding="utf-8") as f:
+                    cfg_data = json.load(f)
+                    cfg_snapshot = {
+                        "annotation_rules": cfg_data.get("annotation_rules", {}),
+                        "birdnet": {
+                            "min_conf": cfg_data.get("birdnet", {}).get("min_conf"),
+                            "version": cfg_data.get("birdnet", {}).get("version"),
+                        },
+                        "rwandan_model": {
+                            "min_usable_audio_sec": cfg_data.get("rwandan_model", {}).get("min_usable_audio_sec"),
+                            "target_class_threshold": cfg_data.get("rwandan_model", {}).get("target_class_threshold"),
+                        },
+                    }
+            except Exception as e:
+                logger.warning("Could not snapshot config: %s", e)
+
+        run_id = os.path.basename(os.path.normpath(self.run_dir))
+        threshold_values = {
+            "single_model_target_threshold": cfg_snapshot.get("annotation_rules", {}).get("single_model_target_threshold", 0.70),
+            "both_models_target_threshold": cfg_snapshot.get("annotation_rules", {}).get("both_models_target_threshold", 0.50),
+            "rwandan_min_usable_audio_sec": cfg_snapshot.get("rwandan_model", {}).get("min_usable_audio_sec", 0.50),
+        }
+
         evaluation_report = {
             "run_dir": self.run_dir,
             "total_intervals_evaluated": total_intervals,
@@ -106,11 +161,22 @@ class PipelineEvaluator:
             ),
             "held_out_test_protection": {
                 "status": "strictly_protected",
-                "rules_or_thresholds_tuned_on_held_out_test": False,
+                "policy_status": "strictly_protected",
+                "declared_policy": (
+                    "The official Rwandan testing set (held_out_test) is designated for "
+                    "evaluation only and must never be used for threshold tuning or calibration."
+                ),
+                "rules_or_thresholds_tuned_on_held_out_test": "not_verifiable_from_run_artifacts",
+                "historical_tuning_verification": "not_verifiable_from_run_artifacts",
+                "provenance": {
+                    "run_identifier": run_id,
+                    "code_commit": git_commit,
+                    "threshold_values": threshold_values,
+                    "configuration_snapshot": cfg_snapshot,
+                },
                 "note": (
-                    "The official Rwandan testing set (held_out_test) was processed for "
-                    "reporting only. It was NEVER used for selecting thresholds, calibrating "
-                    "scores, or tuning decision rules."
+                    "Evaluator confirms run artifacts preserve held_out_test as an isolated partition. "
+                    "Historical tuning decisions cannot be independently verified solely from run artifacts."
                 ),
             },
             "overall_metrics": overall_metrics.to_dict(),

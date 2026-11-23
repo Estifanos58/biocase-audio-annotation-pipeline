@@ -333,5 +333,57 @@ class TestTaxonomy(unittest.TestCase):
             self.assertFalse(is_target)
 
 
+    def test_unsupported_labels_with_animal_keywords_remain_unassigned(self):
+        """Regression Test: Unsupported labels with words like frog, cricket, wolf, bee must remain unassigned, NEVER environment_sounds."""
+        from annotation_pipeline.src.birdnet.birdnet_adapter import BirdNetAdapter
+        adapter = BirdNetAdapter()
+
+        unsupported_keyword_cases = [
+            ("Canis simensis", "Ethiopian Wolf"),
+            ("Chrysocyon brachyurus", "Maned Wolf"),
+            ("Dendrobates tinctorius", "Dyeing Dart Frog"),
+            ("Synthetic_Frog", "Synthetic Frog Noise"),
+            ("Gryllus bimaculatus", "Two-spotted Cricket"),
+            ("Cave_Cricket", "Cave Cricket Vocalization"),
+            ("Megachile rotundata", "Alfalfa Leafcutter Bee"),
+            ("Wild_Bee", "Wild Bee Buzz"),
+            ("Desert_Wolf_01", "Desert Wolf"),
+            ("Tree_Frog_Synthetic", "Generic Tree Frog"),
+        ]
+
+        for sci, com in unsupported_keyword_cases:
+            mapped_cls, is_target = adapter.map_species(sci, com)
+            self.assertEqual(
+                mapped_cls, "",
+                f"Unsupported label '{com}' ({sci}) was improperly mapped to '{mapped_cls}' based on keyword, expected '' (unassigned)"
+            )
+            self.assertFalse(is_target)
+
+    def test_birds_with_misleading_keywords_remain_non_target_bird(self):
+        """Regression Test: Birds containing keywords (frog, cricket, cat, quail, bee-eater) must remain non_target_bird."""
+        from annotation_pipeline.src.birdnet.birdnet_adapter import BirdNetAdapter
+        adapter = BirdNetAdapter()
+
+        misleading_bird_cases = [
+            ("Coturnix coromandelica", "Rain Quail"),
+            ("Piaya cayana", "Squirrel Cuckoo"),
+            ("Spiloptila clamans", "Cricket Longtail"),
+            ("Ailuroedus crassirostris", "Green Catbird"),
+            ("Podargus strigoides", "Tawny Frogmouth"),
+            ("Merops apiaster", "European Bee-eater"),
+            ("Merops persicus", "Blue-cheeked Bee-eater"),
+            ("Merops pusillus", "Little Bee-eater"),
+            ("Spiloptila clamans", "Cricket Warbler"),
+        ]
+
+        for sci, com in misleading_bird_cases:
+            mapped_cls, is_target = adapter.map_species(sci, com)
+            self.assertEqual(
+                mapped_cls, "non_target_bird",
+                f"Bird '{com}' ({sci}) was mapped to '{mapped_cls}' instead of 'non_target_bird'"
+            )
+            self.assertFalse(is_target)
+
+
 if __name__ == "__main__":
     unittest.main()

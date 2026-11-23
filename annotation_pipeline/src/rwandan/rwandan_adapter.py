@@ -76,6 +76,7 @@ class RwandanPrediction:
     real_samples: int = 48000
     actual_duration_sec: float = 1.5
     valid_audio_fraction: float = 1.0
+    window_real_duration_sec: float = 1.5
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -251,47 +252,62 @@ class RwandanAdapter:
                 real_samples=0,
                 actual_duration_sec=effective_duration_sec,
                 valid_audio_fraction=0.0,
+                window_real_duration_sec=0.0,
             )
             return [fail_pred]
 
-        total_samples = len(audio)
+        decoded_samples = len(audio)
+        if decoded_samples == 0:
+            return []
+
+        recording_actual_duration_sec = round(decoded_samples / self.sample_rate_hz, 4)
+
+        # Standardize 3.0s nominal duration when within minor container jitter (<5ms)
+        eff_dur = effective_duration_sec
+        if eff_dur > 0 and abs(eff_dur - 3.0) < 0.005:
+            eff_dur = 3.0
+
+        # Compute effective sample boundary from decoded sample count and manifest duration
+        if eff_dur > 0:
+            manifest_max_samples = int(round(eff_dur * self.sample_rate_hz))
+            effective_sample_boundary = min(decoded_samples, manifest_max_samples)
+        else:
+            effective_sample_boundary = decoded_samples
+
+        # Never pass samples beyond that boundary to the model
+        bounded_audio = audio[:effective_sample_boundary]
+        total_samples = len(bounded_audio)
         if total_samples == 0:
             return []
 
-        actual_duration_sec = round(total_samples / self.sample_rate_hz, 4)
-        target_duration_sec = effective_duration_sec if effective_duration_sec > 0 else actual_duration_sec
-        # Boundary limit: never generate windows starting at or beyond the recording duration
-        cutoff_duration_sec = min(actual_duration_sec, target_duration_sec)
+        actual_duration_sec = recording_actual_duration_sec
 
         start_idx = 0
         window_idx = 0
 
         while start_idx < total_samples:
-            start_sec = round(start_idx / self.sample_rate_hz, 4)
-            # Never generate windows starting at or beyond the recording duration (10ms jitter tolerance)
-            if start_sec >= cutoff_duration_sec - 0.01:
-                break
-
             remaining_samples = total_samples - start_idx
             if remaining_samples <= 0:
                 break
 
             real_samples = min(self.window_samples, remaining_samples)
-            real_duration_sec = round(real_samples / self.sample_rate_hz, 4)
-            end_sec = round(min((start_idx + real_samples) / self.sample_rate_hz, cutoff_duration_sec), 4)
+            padding_samples = self.window_samples - real_samples
+            is_padded = padding_samples > 0
+            valid_audio_fraction = round(real_samples / self.window_samples, 4)
+            window_real_duration_sec = round(real_samples / self.sample_rate_hz, 4)
+
+            start_sec = round(start_idx / self.sample_rate_hz, 4)
+            end_sec = round((start_idx + real_samples) / self.sample_rate_hz, 4)
 
             # Reject zero-duration or inverted intervals
             if end_sec <= start_sec:
                 break
 
-            padding_samples = self.window_samples - real_samples
-            is_padded = padding_samples > 0
-            valid_audio_fraction = round(real_samples / self.window_samples, 4)
-
             # Minimum usable-audio policy:
-            # Incomplete final windows containing less than min_usable_audio_sec (default 0.50s)
+            # Incomplete final windows containing less than min_usable_audio_sec (default 0.50s / 16,000 samples)
             # are marked as 'insufficient_audio' rather than zero-padded to inference (which hallucinated 'Other: 1.0').
-            if real_duration_sec < self.min_usable_audio_sec:
+            # Legitimate partial windows with >= min_usable_audio_sec are preserved and inferred.
+            if real_samples < self.min_usable_samples:
                 pred = RwandanPrediction(
                     recording_id=recording_id,
                     file_path=file_path,
@@ -320,12 +336,13 @@ class RwandanAdapter:
                     real_samples=real_samples,
                     actual_duration_sec=actual_duration_sec,
                     valid_audio_fraction=valid_audio_fraction,
+                    window_real_duration_sec=window_real_duration_sec,
                 )
                 predictions.append(pred)
                 break
 
             # Legitimate window (sufficient real audio >= min_usable_audio_sec)
-            chunk = audio[start_idx : start_idx + real_samples]
+            chunk = bounded_audio[start_idx : start_idx + real_samples]
             if is_padded:
                 chunk = np.pad(chunk, (0, padding_samples), mode="constant")
 
@@ -366,6 +383,7 @@ class RwandanAdapter:
                     real_samples=real_samples,
                     actual_duration_sec=actual_duration_sec,
                     valid_audio_fraction=valid_audio_fraction,
+                    window_real_duration_sec=window_real_duration_sec,
                 )
             except Exception as e:
                 logger.error("Inference error for window %d of %s: %s", window_idx, recording_id, e)
@@ -397,6 +415,7 @@ class RwandanAdapter:
                     real_samples=real_samples,
                     actual_duration_sec=actual_duration_sec,
                     valid_audio_fraction=valid_audio_fraction,
+                    window_real_duration_sec=window_real_duration_sec,
                 )
 
             predictions.append(pred)
@@ -423,6 +442,7 @@ class RwandanAdapter:
             "padding_samples",
             "real_samples",
             "actual_duration_sec",
+            "window_real_duration_sec",
             "valid_audio_fraction",
             "bulbul_score",
             "chubbs_cis_score",
