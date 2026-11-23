@@ -44,7 +44,9 @@
   "annotation_rules": {
     "threshold_status": "provisional",
     "threshold_note": "Current thresholds are provisional operating points for candidate triage and quality control. Never tune thresholds against held_out_test split.",
+    "agreement_target_threshold": 0.40,
     "agreement_threshold": 0.40,
+    "agreement_nontarget_threshold": 0.30,
     "strong_agreement_threshold": 0.70,
     "single_model_target_threshold": 0.70,
     "single_model_nontarget_threshold": 0.60,

@@ -647,6 +647,7 @@ class PipelineOrchestrator:
                 )
 
         engine = RuleEngine(config=self.config.get("annotation_rules"))
+        self.rule_engine = engine
         annotations = [engine.annotate(c) for c in comparisons]
 
         out_csv = os.path.join(self.final_dir, "automated_annotations.csv")
@@ -677,7 +678,11 @@ class PipelineOrchestrator:
             logger.info("[Dry Run] Skipping evaluation stage.")
             return {}
         logger.info("Running evaluation stage...")
-        evaluator = PipelineEvaluator(self.run_dir, config_path=self.config_path)
+        evaluator = PipelineEvaluator(
+            self.run_dir,
+            config_path=self.config_path,
+            rule_engine=getattr(self, "rule_engine", None),
+        )
         report = evaluator.run_evaluation()
         logger.info("Evaluation complete. Report generated at %s", os.path.join(self.final_dir, "evaluation_report.json"))
         return report

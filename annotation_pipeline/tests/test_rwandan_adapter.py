@@ -303,5 +303,74 @@ class TestRwandanAdapter(unittest.TestCase):
             self.adapter.stop_runner()
 
 
+    def test_nominal_duration_tolerance_boundaries(self):
+        """Regression Test: Boundary tests around 5.0ms normalization tolerance (below, within, at, above)."""
+        from annotation_pipeline.src.inventory.manifest_loader import NOMINAL_DURATION_TOLERANCE_SEC
+        self.assertEqual(NOMINAL_DURATION_TOLERANCE_SEC, 0.005, "Authoritative tolerance must be exactly 5.0ms (0.005s)")
+
+        self.adapter.start_runner()
+        try:
+            # 1. Within tolerance: 3.002s (diff = 2.0ms <= 5.0ms) with 3.002s audio -> normalized to 3.0s, exactly 2 full windows
+            wav_within = self._create_temp_wav(3.002, 32000)
+            preds_within = self.adapter.process_recording(
+                recording_id="rec_3_002s",
+                file_path="test_3_002s.wav",
+                absolute_file_path=wav_within,
+                model_exposure="in_sample",
+                effective_duration_sec=3.002,
+            )
+            os.remove(wav_within)
+            self.assertEqual(len(preds_within), 2, "3.002s (within 5ms) must normalize to exactly 2 windows")
+            self.assertEqual(preds_within[0].real_samples, 48000)
+            self.assertEqual(preds_within[1].real_samples, 48000)
+
+            # 2. At boundary: 3.005s (diff = 5.0ms <= 5.0ms) with 3.005s audio -> normalized to 3.0s, exactly 2 full windows
+            wav_boundary = self._create_temp_wav(3.005, 32000)
+            preds_boundary = self.adapter.process_recording(
+                recording_id="rec_3_005s",
+                file_path="test_3_005s.wav",
+                absolute_file_path=wav_boundary,
+                model_exposure="in_sample",
+                effective_duration_sec=3.005,
+            )
+            os.remove(wav_boundary)
+            self.assertEqual(len(preds_boundary), 2, "3.005s (exact 5ms boundary) must normalize to exactly 2 windows")
+            self.assertEqual(preds_boundary[0].real_samples, 48000)
+            self.assertEqual(preds_boundary[1].real_samples, 48000)
+
+            # 3. Above boundary: 3.006s (diff = 6.0ms > 5.0ms) with 3.006s audio -> NOT normalized to 3.0s
+            # 3.006s audio @ 32kHz = 96,192 samples -> 2 full windows (96,000) + 1 underfilled tail window (192 samples < 16,000)
+            wav_above = self._create_temp_wav(3.006, 32000)
+            preds_above = self.adapter.process_recording(
+                recording_id="rec_3_006s",
+                file_path="test_3_006s.wav",
+                absolute_file_path=wav_above,
+                model_exposure="in_sample",
+                effective_duration_sec=3.006,
+            )
+            os.remove(wav_above)
+            self.assertEqual(len(preds_above), 3, "3.006s (above 5ms boundary) must not normalize; emits 3 windows")
+            self.assertEqual(preds_above[2].real_samples, 192)
+            self.assertEqual(preds_above[2].status, "insufficient_audio")
+
+            # 4. Below boundary: 2.994s (diff = 6.0ms > 5.0ms) with 2.994s audio -> NOT normalized to 3.0s
+            # 2.994s audio @ 32kHz = 95,808 samples -> window 0: 48,000; window 1: 47,808 samples (1.494s real audio, ok)
+            wav_below = self._create_temp_wav(2.994, 32000)
+            preds_below = self.adapter.process_recording(
+                recording_id="rec_2_994s",
+                file_path="test_2_994s.wav",
+                absolute_file_path=wav_below,
+                model_exposure="in_sample",
+                effective_duration_sec=2.994,
+            )
+            os.remove(wav_below)
+            self.assertEqual(len(preds_below), 2)
+            self.assertEqual(preds_below[1].real_samples, 47808)
+            self.assertEqual(preds_below[1].padding_samples, 192)
+            self.assertEqual(preds_below[1].status, "ok")
+        finally:
+            self.adapter.stop_runner()
+
+
 if __name__ == "__main__":
     unittest.main()

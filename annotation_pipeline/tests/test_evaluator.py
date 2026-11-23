@@ -159,8 +159,248 @@ class TestPipelineEvaluator(unittest.TestCase):
         self.assertIn("code_commit", prov)
         self.assertIn("threshold_values", prov)
         self.assertEqual(prov["threshold_values"]["single_model_target_threshold"], 0.70)
-        self.assertEqual(prov["threshold_values"]["both_models_target_threshold"], 0.50)
+        self.assertEqual(prov["threshold_values"]["agreement_target_threshold"], 0.40)
+        self.assertEqual(prov["threshold_values"]["both_models_target_threshold"], 0.40)
         self.assertEqual(prov["threshold_values"]["rwandan_min_usable_audio_sec"], 0.50)
+
+
+    def test_evaluator_valid_interval_with_target_assignment(self):
+        """1. A valid interval with a target assignment."""
+        anno_path = os.path.join(self.final_dir, "automated_annotations.csv")
+        with open(anno_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "interval_start_sec", "interval_end_sec",
+                "assigned_target_class", "unassigned_reason", "rule_applied",
+                "evidence", "comparison_status", "model_exposure", "source_label"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "interval_start_sec": "0.0", "interval_end_sec": "1.5",
+                "assigned_target_class": "common_bulbul", "unassigned_reason": "",
+                "rule_applied": "RULE_AGREEMENT_TARGET", "evidence": "agreement",
+                "comparison_status": "agreement", "model_exposure": "in_sample", "source_label": "common_bulbul"
+            })
+        evaluator = PipelineEvaluator(self.test_dir)
+        report = evaluator.run_evaluation()
+        overall = report["overall_metrics"]
+        self.assertEqual(overall["total_intervals"], 1)
+        self.assertEqual(overall["valid_processed_intervals"], 1)
+        self.assertEqual(overall["assigned_valid_intervals"], 1)
+        self.assertEqual(overall["unassigned_valid_intervals"], 0)
+        self.assertEqual(overall["target_assignment_coverage"], 1.0)
+        self.assertEqual(overall["abstention_rate"], 0.0)
+
+    def test_evaluator_valid_interval_without_target_assignment(self):
+        """2. A valid interval without a target assignment."""
+        anno_path = os.path.join(self.final_dir, "automated_annotations.csv")
+        with open(anno_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "interval_start_sec", "interval_end_sec",
+                "assigned_target_class", "unassigned_reason", "rule_applied",
+                "evidence", "comparison_status", "model_exposure", "source_label"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "interval_start_sec": "0.0", "interval_end_sec": "1.5",
+                "assigned_target_class": "", "unassigned_reason": "neither_detected",
+                "rule_applied": "RULE_NO_DETECTION", "evidence": "no_det",
+                "comparison_status": "no_detection", "model_exposure": "in_sample", "source_label": "common_bulbul"
+            })
+        evaluator = PipelineEvaluator(self.test_dir)
+        report = evaluator.run_evaluation()
+        overall = report["overall_metrics"]
+        self.assertEqual(overall["total_intervals"], 1)
+        self.assertEqual(overall["valid_processed_intervals"], 1)
+        self.assertEqual(overall["assigned_valid_intervals"], 0)
+        self.assertEqual(overall["unassigned_valid_intervals"], 1)
+        self.assertEqual(overall["target_assignment_coverage"], 0.0)
+        self.assertEqual(overall["abstention_rate"], 1.0)
+
+    def test_evaluator_insufficient_audio_with_assigned_class_does_not_inflate(self):
+        """3. An insufficient_audio interval that incorrectly contains an assigned class cannot inflate metrics."""
+        anno_path = os.path.join(self.final_dir, "automated_annotations.csv")
+        with open(anno_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "interval_start_sec", "interval_end_sec",
+                "assigned_target_class", "unassigned_reason", "rule_applied",
+                "evidence", "comparison_status", "model_exposure", "source_label"
+            ])
+            w.writeheader()
+            # 1 valid unassigned interval
+            w.writerow({
+                "recording_id": "rec_01", "interval_start_sec": "0.0", "interval_end_sec": "1.5",
+                "assigned_target_class": "", "unassigned_reason": "no_detection",
+                "rule_applied": "RULE_NO_DETECTION", "evidence": "no_det",
+                "comparison_status": "no_detection", "model_exposure": "in_sample", "source_label": "common_bulbul"
+            })
+            # 1 insufficient audio interval that falsely has an assigned class
+            w.writerow({
+                "recording_id": "rec_01", "interval_start_sec": "1.5", "interval_end_sec": "1.65",
+                "assigned_target_class": "common_bulbul", "unassigned_reason": "",
+                "rule_applied": "RULE_INSUFFICIENT_AUDIO", "evidence": "insufficient",
+                "comparison_status": "insufficient_audio", "model_exposure": "in_sample", "source_label": "common_bulbul"
+            })
+        evaluator = PipelineEvaluator(self.test_dir)
+        report = evaluator.run_evaluation()
+        overall = report["overall_metrics"]
+        self.assertEqual(overall["total_intervals"], 2)
+        self.assertEqual(overall["valid_processed_intervals"], 1)
+        self.assertEqual(overall["excluded_insufficient_audio_intervals"], 1)
+        # Excluded interval MUST NOT inflate assigned_valid_intervals or coverage!
+        self.assertEqual(overall["assigned_valid_intervals"], 0)
+        self.assertEqual(overall["unassigned_valid_intervals"], 1)
+        self.assertEqual(overall["target_assignment_coverage"], 0.0)
+        self.assertNotIn("common_bulbul", overall["class_distribution"])
+
+    def test_evaluator_inference_failed_with_assigned_class_does_not_inflate(self):
+        """4. An inference_failed interval that incorrectly contains an assigned class cannot inflate metrics."""
+        anno_path = os.path.join(self.final_dir, "automated_annotations.csv")
+        with open(anno_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "interval_start_sec", "interval_end_sec",
+                "assigned_target_class", "unassigned_reason", "rule_applied",
+                "evidence", "comparison_status", "model_exposure", "source_label"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "interval_start_sec": "0.0", "interval_end_sec": "1.5",
+                "assigned_target_class": "", "unassigned_reason": "no_detection",
+                "rule_applied": "RULE_NO_DETECTION", "evidence": "no_det",
+                "comparison_status": "no_detection", "model_exposure": "in_sample", "source_label": "common_bulbul"
+            })
+            w.writerow({
+                "recording_id": "rec_01", "interval_start_sec": "1.5", "interval_end_sec": "3.0",
+                "assigned_target_class": "village_weaver", "unassigned_reason": "",
+                "rule_applied": "RULE_INFERENCE_FAILURE", "evidence": "crash",
+                "comparison_status": "inference_failed", "model_exposure": "in_sample", "source_label": "common_bulbul"
+            })
+        evaluator = PipelineEvaluator(self.test_dir)
+        report = evaluator.run_evaluation()
+        overall = report["overall_metrics"]
+        self.assertEqual(overall["total_intervals"], 2)
+        self.assertEqual(overall["valid_processed_intervals"], 1)
+        self.assertEqual(overall["inference_failure_intervals"], 1)
+        self.assertEqual(overall["assigned_valid_intervals"], 0)
+        self.assertEqual(overall["unassigned_valid_intervals"], 1)
+        self.assertEqual(overall["target_assignment_coverage"], 0.0)
+        self.assertNotIn("village_weaver", overall["class_distribution"])
+
+    def test_evaluator_mixture_of_intervals(self):
+        """5. A mixture of valid, insufficient, and failed intervals."""
+        anno_path = os.path.join(self.final_dir, "automated_annotations.csv")
+        with open(anno_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "interval_start_sec", "interval_end_sec",
+                "assigned_target_class", "unassigned_reason", "rule_applied",
+                "evidence", "comparison_status", "model_exposure", "source_label"
+            ])
+            w.writeheader()
+            # 2 valid assigned
+            w.writerow({"recording_id": "rec_01", "interval_start_sec": "0.0", "interval_end_sec": "1.5", "assigned_target_class": "red_billed_quelea", "comparison_status": "agreement", "model_exposure": "in_sample"})
+            w.writerow({"recording_id": "rec_01", "interval_start_sec": "1.5", "interval_end_sec": "3.0", "assigned_target_class": "village_weaver", "comparison_status": "agreement", "model_exposure": "in_sample"})
+            # 1 valid unassigned
+            w.writerow({"recording_id": "rec_02", "interval_start_sec": "0.0", "interval_end_sec": "1.5", "assigned_target_class": "", "comparison_status": "no_detection", "model_exposure": "in_sample"})
+            # 2 insufficient audio (one erroneously with class)
+            w.writerow({"recording_id": "rec_02", "interval_start_sec": "1.5", "interval_end_sec": "1.7", "assigned_target_class": "common_bulbul", "comparison_status": "insufficient_audio", "model_exposure": "in_sample"})
+            w.writerow({"recording_id": "rec_03", "interval_start_sec": "2.8", "interval_end_sec": "3.0", "assigned_target_class": "", "comparison_status": "insufficient_audio", "model_exposure": "in_sample"})
+            # 1 inference failed
+            w.writerow({"recording_id": "rec_03", "interval_start_sec": "0.0", "interval_end_sec": "1.5", "assigned_target_class": "red_billed_quelea", "comparison_status": "inference_failed", "model_exposure": "in_sample"})
+
+        evaluator = PipelineEvaluator(self.test_dir)
+        report = evaluator.run_evaluation()
+        overall = report["overall_metrics"]
+        self.assertEqual(overall["total_intervals"], 6)
+        self.assertEqual(overall["valid_processed_intervals"], 3)
+        self.assertEqual(overall["excluded_insufficient_audio_intervals"], 2)
+        self.assertEqual(overall["inference_failure_intervals"], 1)
+        self.assertEqual(overall["assigned_valid_intervals"], 2)
+        self.assertEqual(overall["unassigned_valid_intervals"], 1)
+        self.assertEqual(overall["assigned_valid_intervals"] + overall["unassigned_valid_intervals"], overall["valid_processed_intervals"])
+        self.assertAlmostEqual(overall["target_assignment_coverage"], 2 / 3, places=4)
+        self.assertAlmostEqual(overall["abstention_rate"], 1 / 3, places=4)
+
+    def test_evaluator_zero_valid_intervals(self):
+        """6. Zero valid intervals handled without division errors."""
+        anno_path = os.path.join(self.final_dir, "automated_annotations.csv")
+        with open(anno_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "interval_start_sec", "interval_end_sec",
+                "assigned_target_class", "unassigned_reason", "rule_applied",
+                "evidence", "comparison_status", "model_exposure", "source_label"
+            ])
+            w.writeheader()
+            w.writerow({"recording_id": "rec_01", "interval_start_sec": "0.0", "interval_end_sec": "0.1", "assigned_target_class": "", "comparison_status": "insufficient_audio", "model_exposure": "in_sample"})
+            w.writerow({"recording_id": "rec_02", "interval_start_sec": "0.0", "interval_end_sec": "1.5", "assigned_target_class": "", "comparison_status": "inference_failed", "model_exposure": "in_sample"})
+
+        evaluator = PipelineEvaluator(self.test_dir)
+        report = evaluator.run_evaluation()
+        overall = report["overall_metrics"]
+        self.assertEqual(overall["total_intervals"], 2)
+        self.assertEqual(overall["valid_processed_intervals"], 0)
+        self.assertEqual(overall["assigned_valid_intervals"], 0)
+        self.assertEqual(overall["unassigned_valid_intervals"], 0)
+        self.assertEqual(overall["target_assignment_coverage"], 0.0)
+        self.assertEqual(overall["abstention_rate"], 0.0)
+
+    def test_evaluator_multiple_annotations_per_interval_counted_once(self):
+        """7. Multiple annotation records associated with one interval are counted exactly once."""
+        anno_path = os.path.join(self.final_dir, "automated_annotations.csv")
+        with open(anno_path, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "interval_start_sec", "interval_end_sec",
+                "assigned_target_class", "unassigned_reason", "rule_applied",
+                "evidence", "comparison_status", "model_exposure", "source_label", "comparison_id"
+            ])
+            w.writeheader()
+            # 2 rows with same interval and comparison_id
+            w.writerow({
+                "recording_id": "rec_01", "interval_start_sec": "0.0", "interval_end_sec": "1.5",
+                "assigned_target_class": "common_bulbul", "comparison_status": "agreement",
+                "model_exposure": "in_sample", "comparison_id": "rec_01_c001"
+            })
+            w.writerow({
+                "recording_id": "rec_01", "interval_start_sec": "0.0", "interval_end_sec": "1.5",
+                "assigned_target_class": "", "comparison_status": "agreement",
+                "model_exposure": "in_sample", "comparison_id": "rec_01_c001"
+            })
+
+        evaluator = PipelineEvaluator(self.test_dir)
+        report = evaluator.run_evaluation()
+        overall = report["overall_metrics"]
+        # Exactly 1 unique interval
+        self.assertEqual(overall["total_intervals"], 1)
+        self.assertEqual(overall["valid_processed_intervals"], 1)
+        self.assertEqual(overall["assigned_valid_intervals"], 1)
+        self.assertEqual(overall["unassigned_valid_intervals"], 0)
+        self.assertEqual(overall["target_assignment_coverage"], 1.0)
+
+    def test_evaluator_effective_thresholds_provenance_integration(self):
+        """Verifies effective thresholds are retrieved from RuleEngine without silent discrepancy."""
+        from annotation_pipeline.src.annotation.rule_engine import RuleEngine
+        custom_cfg = {
+            "agreement_target_threshold": 0.45,
+            "agreement_nontarget_threshold": 0.35,
+            "strong_agreement_threshold": 0.75,
+            "single_model_target_threshold": 0.72,
+            "single_model_nontarget_threshold": 0.62,
+            "other_ambiguity_threshold": 0.58,
+            "environment_sound_threshold": 0.44,
+        }
+        engine = RuleEngine(config=custom_cfg)
+        evaluator = PipelineEvaluator(self.test_dir, rule_engine=engine)
+        report = evaluator.run_evaluation()
+
+        prov = report["held_out_test_protection"]["provenance"]
+        thresh = prov["threshold_values"]
+        self.assertEqual(thresh["agreement_target_threshold"], 0.45)
+        self.assertEqual(thresh["both_models_target_threshold"], 0.45)
+        self.assertEqual(thresh["strong_agreement_threshold"], 0.75)
+        self.assertEqual(thresh["single_model_target_threshold"], 0.72)
+        self.assertEqual(thresh["single_model_nontarget_threshold"], 0.62)
+        self.assertEqual(thresh["other_ambiguity_threshold"], 0.58)
+        self.assertEqual(thresh["environment_sound_threshold"], 0.44)
+        self.assertIn("git_branch", prov)
+        self.assertIn("git_working_tree_clean", prov)
 
 
 if __name__ == "__main__":

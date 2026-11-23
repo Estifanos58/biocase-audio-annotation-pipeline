@@ -50,14 +50,16 @@ class TestPipelineValidator(unittest.TestCase):
         with open(p, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=[
                 "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
-                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "actual_duration_sec", "valid_audio_fraction", "status"
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
             ])
             w.writeheader()
             w.writerow({
                 "recording_id": "rec_01", "start_sec": "0.0", "end_sec": "1.5",
                 "winning_class": "Bulbul", "winning_score": "0.95", "mapped_target_class": "common_bulbul",
                 "bulbul_score": "0.95", "other_score": "0.05", "red_billed_quelea_score": "0.0",
-                "real_samples": "48000", "actual_duration_sec": "1.5", "valid_audio_fraction": "1.0", "status": "ok"
+                "real_samples": "48000", "padding_samples": "0", "actual_duration_sec": "1.5",
+                "window_real_duration_sec": "1.5", "valid_audio_fraction": "1.0", "status": "ok"
             })
 
     def _write_valid_comparison(self):
@@ -107,14 +109,16 @@ class TestPipelineValidator(unittest.TestCase):
         with open(p, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=[
                 "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
-                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "actual_duration_sec", "valid_audio_fraction", "status"
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
             ])
             w.writeheader()
             w.writerow({
                 "recording_id": "rec_01", "start_sec": "3.0", "end_sec": "4.5",
                 "winning_class": "Other", "winning_score": "1.0", "mapped_target_class": "",
                 "bulbul_score": "0.0", "other_score": "1.0", "red_billed_quelea_score": "0.0",
-                "real_samples": "480", "actual_duration_sec": "0.015", "valid_audio_fraction": "0.01", "status": "ok"
+                "real_samples": "480", "padding_samples": "47520", "actual_duration_sec": "30.0",
+                "window_real_duration_sec": "0.015", "valid_audio_fraction": "0.01", "status": "ok"
             })
         validator = PipelineValidator(self.test_dir)
         report = validator.validate_all()
@@ -170,7 +174,8 @@ class TestPipelineValidator(unittest.TestCase):
         with open(p, "w", newline="", encoding="utf-8") as f:
             w = csv.DictWriter(f, fieldnames=[
                 "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
-                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "actual_duration_sec", "valid_audio_fraction", "status"
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
             ])
             w.writeheader()
             for _ in range(2):
@@ -178,7 +183,8 @@ class TestPipelineValidator(unittest.TestCase):
                     "recording_id": "rec_01", "start_sec": "0.0", "end_sec": "1.5",
                     "winning_class": "Bulbul", "winning_score": "0.95", "mapped_target_class": "common_bulbul",
                     "bulbul_score": "0.95", "other_score": "0.05", "red_billed_quelea_score": "0.0",
-                    "real_samples": "48000", "actual_duration_sec": "1.5", "valid_audio_fraction": "1.0", "status": "ok"
+                    "real_samples": "48000", "padding_samples": "0", "actual_duration_sec": "1.5",
+                    "window_real_duration_sec": "1.5", "valid_audio_fraction": "1.0", "status": "ok"
                 })
         validator = PipelineValidator(self.test_dir)
         report = validator.validate_all()
@@ -308,6 +314,157 @@ class TestPipelineValidator(unittest.TestCase):
         r_check = report.details["rwandan_validation"]
         self.assertFalse(r_check["passed"])
         self.assertTrue(any("Inconsistent window samples" in issue for issue in r_check["sample_issues"]))
+
+
+    def test_corrupt_real_samples_fails_validation(self):
+        """Regression Test: Out of range real_samples (> 48000) fails validation."""
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "0.0", "end_sec": "1.5",
+                "winning_class": "Bulbul", "winning_score": "0.85", "mapped_target_class": "common_bulbul",
+                "bulbul_score": "0.85", "other_score": "0.15", "red_billed_quelea_score": "0.0",
+                "real_samples": "50000", "padding_samples": "0",
+                "actual_duration_sec": "1.5", "window_real_duration_sec": "1.5",
+                "valid_audio_fraction": "1.0", "status": "ok"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        r_check = report.details["rwandan_validation"]
+        self.assertFalse(r_check["passed"])
+        self.assertTrue(any("real_samples out of range" in issue for issue in r_check["sample_issues"]))
+
+    def test_corrupt_padding_samples_fails_validation(self):
+        """Regression Test: Negative padding_samples fails validation."""
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "0.0", "end_sec": "1.5",
+                "winning_class": "Bulbul", "winning_score": "0.85", "mapped_target_class": "common_bulbul",
+                "bulbul_score": "0.85", "other_score": "0.15", "red_billed_quelea_score": "0.0",
+                "real_samples": "48000", "padding_samples": "-500",
+                "actual_duration_sec": "1.5", "window_real_duration_sec": "1.5",
+                "valid_audio_fraction": "1.0", "status": "ok"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        r_check = report.details["rwandan_validation"]
+        self.assertFalse(r_check["passed"])
+        self.assertTrue(any("padding_samples out of range" in issue for issue in r_check["sample_issues"]))
+
+    def test_corrupt_valid_audio_fraction_discrepancy_fails_validation(self):
+        """Regression Test: valid_audio_fraction discrepancy > 1e-4 fails validation."""
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "0.0", "end_sec": "1.5",
+                "winning_class": "Bulbul", "winning_score": "0.85", "mapped_target_class": "common_bulbul",
+                "bulbul_score": "0.85", "other_score": "0.15", "red_billed_quelea_score": "0.0",
+                "real_samples": "48000", "padding_samples": "0",
+                "actual_duration_sec": "1.5", "window_real_duration_sec": "1.5",
+                "valid_audio_fraction": "0.9950",  # Discrepancy > 1e-4 from 1.0
+                "status": "ok"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        r_check = report.details["rwandan_validation"]
+        self.assertFalse(r_check["passed"])
+        self.assertTrue(any("Inconsistent valid_audio_fraction" in issue for issue in r_check["sample_issues"]))
+
+    def test_corrupt_window_real_duration_sec_discrepancy_fails_validation(self):
+        """Regression Test: window_real_duration_sec discrepancy > 1e-4 fails validation."""
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "0.0", "end_sec": "1.5",
+                "winning_class": "Bulbul", "winning_score": "0.85", "mapped_target_class": "common_bulbul",
+                "bulbul_score": "0.85", "other_score": "0.15", "red_billed_quelea_score": "0.0",
+                "real_samples": "48000", "padding_samples": "0",
+                "actual_duration_sec": "1.5", "window_real_duration_sec": "1.4500",  # Expected 1.5000
+                "valid_audio_fraction": "1.0", "status": "ok"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        r_check = report.details["rwandan_validation"]
+        self.assertFalse(r_check["passed"])
+        self.assertTrue(any("Inconsistent window_real_duration_sec" in issue for issue in r_check["sample_issues"]))
+
+    def test_missing_audit_column_fails_validation(self):
+        """Regression Test: Missing window_real_duration_sec column fails validation."""
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "valid_audio_fraction", "status"  # Missing window_real_duration_sec
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "0.0", "end_sec": "1.5",
+                "winning_class": "Bulbul", "winning_score": "0.85", "mapped_target_class": "common_bulbul",
+                "bulbul_score": "0.85", "other_score": "0.15", "red_billed_quelea_score": "0.0",
+                "real_samples": "48000", "padding_samples": "0",
+                "actual_duration_sec": "1.5", "valid_audio_fraction": "1.0", "status": "ok"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        r_check = report.details["rwandan_validation"]
+        self.assertFalse(r_check["passed"])
+        self.assertTrue(any("Missing column: window_real_duration_sec" in issue for issue in r_check["sample_issues"]))
+
+    def test_out_of_range_valid_audio_fraction_fails_validation(self):
+        """Regression Test: valid_audio_fraction > 1.0 fails validation."""
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "0.0", "end_sec": "1.5",
+                "winning_class": "Bulbul", "winning_score": "0.85", "mapped_target_class": "common_bulbul",
+                "bulbul_score": "0.85", "other_score": "0.15", "red_billed_quelea_score": "0.0",
+                "real_samples": "48000", "padding_samples": "0",
+                "actual_duration_sec": "1.5", "window_real_duration_sec": "1.5",
+                "valid_audio_fraction": "1.25", "status": "ok"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        r_check = report.details["rwandan_validation"]
+        self.assertFalse(r_check["passed"])
+        self.assertTrue(any("valid_audio_fraction out of bounds" in issue for issue in r_check["sample_issues"]))
 
 
 if __name__ == "__main__":

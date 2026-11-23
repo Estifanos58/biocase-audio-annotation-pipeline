@@ -179,8 +179,9 @@ class ReportGenerator:
 
 ## 5. Quantitative Evaluation & Metrics
 
-- **Overall Coverage**: {overall_ev.get('coverage', 0.0) * 100:.2f}% ({overall_ev.get('assigned_intervals', 0)} / {overall_ev.get('total_intervals', 0)} intervals)
-- **Overall Abstention Rate**: {overall_ev.get('abstention_rate', 0.0) * 100:.2f}% ({overall_ev.get('unassigned_intervals', 0)} intervals unassigned)
+- **Overall Coverage**: {overall_ev.get('coverage', 0.0) * 100:.2f}% ({overall_ev.get('assigned_intervals', 0)} / {overall_ev.get('valid_processed_intervals', overall_ev.get('total_intervals', 0))} valid processed intervals)
+- **Overall Abstention Rate**: {overall_ev.get('abstention_rate', 0.0) * 100:.2f}% ({overall_ev.get('unassigned_intervals', 0)} / {overall_ev.get('valid_processed_intervals', overall_ev.get('total_intervals', 0))} intervals unassigned)
+- **Total Aligned Intervals**: {overall_ev.get('total_intervals', 0)} (Valid Processed: {overall_ev.get('valid_processed_intervals', 0)}, Excluded Insufficient Audio: {overall_ev.get('excluded_insufficient_audio', 0)}, Failures: {overall_ev.get('inference_failures', 0)})
 - **Ground Truth Status**: `{ev.get('ground_truth_status', 'unknown')}`
 - **Notice**: *{ev.get('concordance_evaluation', {}).get('evaluation_notice', '')}*
 

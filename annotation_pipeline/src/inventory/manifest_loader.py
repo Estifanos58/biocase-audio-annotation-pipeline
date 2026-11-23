@@ -12,6 +12,10 @@ from typing import Dict, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
 
+# Authoritative nominal duration tolerance for container/serialization jitter (5.0 ms)
+NOMINAL_DURATION_TOLERANCE_SEC: float = 0.005
+
+
 
 @dataclass
 class RecordingRecord:
@@ -93,7 +97,7 @@ class ManifestLoader:
                 eff_dur_str = row.get("effective_duration_sec") or row.get("duration_sec") or "0.0"
                 try:
                     effective_duration = float(eff_dur_str)
-                    if src == "rwandan_edge_impulse" and abs(effective_duration - 3.0) < 0.01:
+                    if src == "rwandan_edge_impulse" and abs(effective_duration - 3.0) <= NOMINAL_DURATION_TOLERANCE_SEC:
                         effective_duration = 3.0
                 except ValueError:
                     effective_duration = 0.0

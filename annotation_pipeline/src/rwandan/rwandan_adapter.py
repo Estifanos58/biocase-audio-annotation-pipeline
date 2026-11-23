@@ -18,6 +18,8 @@ import numpy as np
 import soundfile as sf
 import librosa
 
+from ..inventory.manifest_loader import NOMINAL_DURATION_TOLERANCE_SEC
+
 logger = logging.getLogger(__name__)
 
 # Output categories in exact order from model_variables.h
@@ -262,9 +264,9 @@ class RwandanAdapter:
 
         recording_actual_duration_sec = round(decoded_samples / self.sample_rate_hz, 4)
 
-        # Standardize 3.0s nominal duration when within minor container jitter (<5ms)
+        # Standardize 3.0s nominal duration when within minor container jitter (<= 5.0ms)
         eff_dur = effective_duration_sec
-        if eff_dur > 0 and abs(eff_dur - 3.0) < 0.005:
+        if eff_dur > 0 and abs(eff_dur - 3.0) <= NOMINAL_DURATION_TOLERANCE_SEC:
             eff_dur = 3.0
 
         # Compute effective sample boundary from decoded sample count and manifest duration

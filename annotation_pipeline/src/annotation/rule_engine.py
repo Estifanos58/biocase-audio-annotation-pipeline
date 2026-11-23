@@ -52,6 +52,7 @@ class AnnotationRecord:
     environmental_noise_detected: bool = False
     has_bird_evidence: bool = False
     has_environmental_evidence: bool = False
+    comparison_id: str = ""
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -64,27 +65,58 @@ class RuleEngine:
         config_path: Optional[str] = None,
     ):
         if config is not None:
-            self.config = config
+            self.config = config.get("annotation_rules", config)
         elif config_path and os.path.exists(config_path):
             with open(config_path, "r", encoding="utf-8") as f:
-                self.config = json.load(f)
+                raw_cfg = json.load(f)
+                self.config = raw_cfg.get("annotation_rules", raw_cfg)
         else:
             self.config = {
                 "agreement_target_threshold": 0.40,
                 "agreement_nontarget_threshold": 0.30,
+                "strong_agreement_threshold": 0.70,
                 "single_model_target_threshold": 0.70,
                 "single_model_nontarget_threshold": 0.60,
                 "other_ambiguity_threshold": 0.60,
+                "environment_sound_threshold": 0.40,
                 "allow_unverified_environment_assignment": False,
             }
 
-        self.agr_target_thresh = self.config.get("agreement_target_threshold", 0.40)
-        self.agr_nontarget_thresh = self.config.get("agreement_nontarget_threshold", 0.30)
-        self.single_target_thresh = self.config.get("single_model_target_threshold", 0.70)
-        self.single_nontarget_thresh = self.config.get("single_model_nontarget_threshold", 0.60)
-        self.other_ambiguity_thresh = self.config.get("other_ambiguity_threshold", 0.60)
-        self.env_threshold = self.config.get("environment_sound_threshold", 0.40)
-        self.allow_env = self.config.get("allow_unverified_environment_assignment", False)
+        # Resolve canonical keys and aliases explicitly
+        agr_val = None
+        for k in ("agreement_target_threshold", "agreement_threshold", "both_models_target_threshold"):
+            if k in self.config:
+                agr_val = self.config[k]
+                break
+        self.agr_target_thresh = float(agr_val if agr_val is not None else 0.40)
+
+        self.agr_nontarget_thresh = float(self.config.get("agreement_nontarget_threshold", 0.30))
+        self.strong_agr_thresh = float(self.config.get("strong_agreement_threshold", 0.70))
+        self.single_target_thresh = float(self.config.get("single_model_target_threshold", 0.70))
+        self.single_nontarget_thresh = float(self.config.get("single_model_nontarget_threshold", 0.60))
+        self.other_ambiguity_thresh = float(self.config.get("other_ambiguity_threshold", 0.60))
+
+        env_val = None
+        for k in ("environment_sound_threshold", "environment_threshold"):
+            if k in self.config:
+                env_val = self.config[k]
+                break
+        self.env_threshold = float(env_val if env_val is not None else 0.40)
+
+        self.allow_env = bool(self.config.get("allow_unverified_environment_assignment", False))
+
+    def get_effective_thresholds(self) -> Dict[str, float]:
+        """Returns the canonical dictionary of effective thresholds used for decision rules."""
+        return {
+            "agreement_target_threshold": self.agr_target_thresh,
+            "agreement_nontarget_threshold": self.agr_nontarget_thresh,
+            "strong_agreement_threshold": self.strong_agr_thresh,
+            "single_model_target_threshold": self.single_target_thresh,
+            "single_model_nontarget_threshold": self.single_nontarget_thresh,
+            "other_ambiguity_threshold": self.other_ambiguity_thresh,
+            "environment_sound_threshold": self.env_threshold,
+            "both_models_target_threshold": self.agr_target_thresh,  # Backward-compatible alias
+        }
 
     def annotate(self, comp: ComparisonRecord) -> AnnotationRecord:
         """Applies annotation decision rules to an aligned comparison record."""
@@ -551,6 +583,7 @@ class RuleEngine:
             environmental_noise_detected=env_detected,
             has_bird_evidence=comp.has_bird_evidence,
             has_environmental_evidence=comp.has_environmental_evidence,
+            comparison_id=comp.comparison_id,
         )
 
     def export_annotations_csv(
@@ -590,6 +623,7 @@ class RuleEngine:
             "environmental_noise_detected",
             "has_bird_evidence",
             "has_environmental_evidence",
+            "comparison_id",
         ]
         with open(output_csv_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
