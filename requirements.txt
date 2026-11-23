@@ -1,0 +1,16 @@
+# BioCASE Audio Annotation Pipeline Dependencies
+# Python >= 3.10
+
+# Scientific computing and array operations
+numpy>=1.24.0
+
+# Audio loading, resampling, and DSP feature extraction
+soundfile>=0.12.0
+librosa>=0.10.0
+mutagen>=1.47.0
+
+# System process and resource monitoring
+psutil>=5.9.0
+
+# Bioacoustic foundation model
+birdnet-analyzer>=2.3.0

@@ -1,0 +1,187 @@
+{
+  "target_taxonomy": [
+    "red_billed_quelea",
+    "village_weaver",
+    "common_bulbul",
+    "non_target_bird",
+    "environment_sounds"
+  ],
+  "taxonomy_definitions": {
+    "red_billed_quelea": "Target agricultural pest species (Quelea quelea). Primary granivorous bird pest.",
+    "village_weaver": "Target agricultural pest species (Ploceus cucullatus). Granivorous weaver bird.",
+    "common_bulbul": "Target bird species (Pycnonotus barbatus). Common African passerine.",
+    "non_target_bird": "All genuine avian species (class Aves) other than the three target species (e.g., Cisticola chubbi, Estrilda astrild, Cossypha heuglini, Crithagra mozambica, Passer domesticus, etc.).",
+    "environment_sounds": "Recognized positive non-avian biophony (amphibians, insects, mammals) and recognized positive anthropogenic/domestic acoustic events (engines, power tools, sirens, human vocal/non-vocal/whistle, fireworks, gunshots, dogs). Excludes uninformative background noise, silence, and auxiliary model training tokens (nocall, Noise_Noise, Environmental_Environmental), which do not represent verified positive sound events and remain unassigned."
+  },
+  "rwandan_model_mapping": {
+    "Bulbul": {
+      "target_class": "common_bulbul",
+      "species_scientific": "Pycnonotus barbatus",
+      "species_common": "Common Bulbul",
+      "is_target_species": true
+    },
+    "Chubbs_cis": {
+      "target_class": "non_target_bird",
+      "species_scientific": "Cisticola chubbi",
+      "species_common": "Chubb's Cisticola",
+      "is_target_species": false
+    },
+    "ComWaxbill": {
+      "target_class": "non_target_bird",
+      "species_scientific": "Estrilda astrild",
+      "species_common": "Common Waxbill",
+      "is_target_species": false
+    },
+    "Other": {
+      "target_class": null,
+      "species_scientific": null,
+      "species_common": null,
+      "is_target_species": false,
+      "note": "Mixed background category containing both non-target bird sounds and environmental noise. Never map automatically."
+    },
+    "RedBilledQuelea": {
+      "target_class": "red_billed_quelea",
+      "species_scientific": "Quelea quelea",
+      "species_common": "Red-billed Quelea",
+      "is_target_species": true
+    },
+    "VillageWeaver": {
+      "target_class": "village_weaver",
+      "species_scientific": "Ploceus cucullatus",
+      "species_common": "Village Weaver",
+      "is_target_species": true
+    },
+    "WBRchat": {
+      "target_class": "non_target_bird",
+      "species_scientific": "Cossypha heuglini",
+      "species_common": "White-browed Robin-Chat",
+      "is_target_species": false
+    },
+    "Yellow-fronted Canary": {
+      "target_class": "non_target_bird",
+      "species_scientific": "Crithagra mozambica",
+      "species_common": "Yellow-fronted Canary",
+      "is_target_species": false
+    }
+  },
+  "birdnet_target_species_mapping": {
+    "Quelea quelea": "red_billed_quelea",
+    "Red-billed Quelea": "red_billed_quelea",
+    "Ploceus cucullatus": "village_weaver",
+    "Village Weaver": "village_weaver",
+    "Pycnonotus barbatus": "common_bulbul",
+    "Common Bulbul": "common_bulbul"
+  },
+  "birdnet_active_label_file": {
+    "filename": "BirdNET_GLOBAL_6K_V2.4_Labels.txt",
+    "relative_package_path": "checkpoints/V2.4/BirdNET_GLOBAL_6K_V2.4_Labels.txt",
+    "total_classes": 6522,
+    "size_bytes": 266261,
+    "sha256": "7399780d6743a806d79857f3dea16d8be2ecbd44b745f7e378555bdb7742e685"
+  },
+  "birdnet_en_uk_label_file": {
+    "filename": "BirdNET_GLOBAL_6K_V2.4_Labels_en_uk.txt",
+    "relative_package_path": "labels/V2.4/BirdNET_GLOBAL_6K_V2.4_Labels_en_uk.txt",
+    "total_classes": 6522,
+    "size_bytes": 259894,
+    "sha256": "487937b6ad132b8506215523209a87b86adc9dce8e5ed3048ce9268189dddd3d"
+  },
+  "birdnet_target_species_indices": {
+    "4732": {
+      "label": "Ploceus cucullatus_Village Weaver",
+      "target_class": "village_weaver",
+      "is_target_species": true
+    },
+    "5134": {
+      "label": "Pycnonotus barbatus_Common Bulbul",
+      "target_class": "common_bulbul",
+      "is_target_species": true
+    },
+    "5201": {
+      "label": "Quelea quelea_Red-billed Quelea",
+      "target_class": "red_billed_quelea",
+      "is_target_species": true
+    }
+  },
+  "birdnet_11_non_event_classes": {
+    "1949": {
+      "label": "Dog_Dog",
+      "ebird_code": "dogdog",
+      "category": "supported_active_non_event",
+      "mapped_target_class": "environment_sounds",
+      "is_positive_event": true
+    },
+    "2143": {
+      "label": "Engine_Engine",
+      "ebird_code": "engine",
+      "category": "supported_active_non_event",
+      "mapped_target_class": "environment_sounds",
+      "is_positive_event": true
+    },
+    "2152": {
+      "label": "Environmental_Environmental",
+      "ebird_code": "envrnm",
+      "category": "auxiliary_training_class",
+      "mapped_target_class": "",
+      "is_positive_event": false,
+      "note": "Auxiliary training class for ambient background in model training. NOT an active detector for wind, rain, or thunder. Mapped to empty string (non-event / unassigned)."
+    },
+    "2325": {
+      "label": "Fireworks_Fireworks",
+      "ebird_code": "frwrks",
+      "category": "supported_active_non_event",
+      "mapped_target_class": "environment_sounds",
+      "is_positive_event": true
+    },
+    "2609": {
+      "label": "Gun_Gun",
+      "ebird_code": "gungun",
+      "category": "supported_active_non_event",
+      "mapped_target_class": "environment_sounds",
+      "is_positive_event": true
+    },
+    "2818": {
+      "label": "Human non-vocal_Human non-vocal",
+      "ebird_code": "humnov",
+      "category": "supported_active_non_event",
+      "mapped_target_class": "environment_sounds",
+      "is_positive_event": true
+    },
+    "2819": {
+      "label": "Human vocal_Human vocal",
+      "ebird_code": "humvoc",
+      "category": "supported_active_non_event",
+      "mapped_target_class": "environment_sounds",
+      "is_positive_event": true
+    },
+    "2820": {
+      "label": "Human whistle_Human whistle",
+      "ebird_code": "humwhi",
+      "category": "supported_active_non_event",
+      "mapped_target_class": "environment_sounds",
+      "is_positive_event": true
+    },
+    "3927": {
+      "label": "Noise_Noise",
+      "ebird_code": "nocall",
+      "category": "auxiliary_training_class",
+      "mapped_target_class": "",
+      "is_positive_event": false,
+      "note": "Auxiliary training class for uninformative background noise and silence. Mapped to empty string (non-event / unassigned)."
+    },
+    "4862": {
+      "label": "Power tools_Power tools",
+      "ebird_code": "powtoo",
+      "category": "supported_active_non_event",
+      "mapped_target_class": "environment_sounds",
+      "is_positive_event": true
+    },
+    "5560": {
+      "label": "Siren_Siren",
+      "ebird_code": "siren1",
+      "category": "supported_active_non_event",
+      "mapped_target_class": "environment_sounds",
+      "is_positive_event": true
+    }
+  }
+}

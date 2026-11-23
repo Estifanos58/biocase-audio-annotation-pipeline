@@ -1,0 +1,64 @@
+{
+  "rwandan_model": {
+    "runner_executable": "models/rwandan_farmmonitoring/standalone-runner/build/app.exe",
+    "project_id": 1165018,
+    "project_name": "FarmMonitoring_2024_Cloned",
+    "deploy_version": 9,
+    "quantized": false,
+    "sample_rate_hz": 32000,
+    "mono": true,
+    "window_samples": 48000,
+    "window_duration_sec": 1.5,
+    "hop_duration_sec": 1.5,
+    "slices_per_window": 4,
+    "slice_samples": 12000,
+    "scale_factor": 32768.0,
+    "confidence_threshold": 0.50,
+    "min_usable_audio_sec": 0.50,
+    "mfe_parameters": {
+      "frame_length_ms": 20,
+      "frame_stride_ms": 10,
+      "num_filters": 40,
+      "fft_length": 512,
+      "noise_floor_db": -52
+    }
+  },
+  "birdnet": {
+    "version": "2.4.0",
+    "inference_mode": "directory_batch",
+    "min_conf": 0.05,
+    "overlap": 0.0,
+    "threads": 1,
+    "batch_size": 1,
+    "sensitivity": 1.0,
+    "merge_consecutive": 0,
+    "default_confidence_threshold": 0.25,
+    "window_duration_sec": 3.0,
+    "confidence_interpretation": "Uncalibrated CNN sigmoid output (pseudo-probability). Not a Bayesian posterior probability P(Y=1|X); sensitive to SNR, background noise, and multi-species overlap."
+  },
+  "time_alignment": {
+    "min_overlap_sec": 0.25,
+    "iou_threshold": 0.10,
+    "strategy": "intersection"
+  },
+  "annotation_rules": {
+    "threshold_status": "provisional",
+    "threshold_note": "Current thresholds are provisional operating points for candidate triage and quality control. Never tune thresholds against held_out_test split.",
+    "agreement_threshold": 0.40,
+    "strong_agreement_threshold": 0.70,
+    "single_model_target_threshold": 0.70,
+    "single_model_nontarget_threshold": 0.60,
+    "other_ambiguity_threshold": 0.60,
+    "environment_sound_threshold": 0.40
+  },
+  "dataset_provenance": {
+    "master_manifest_path": "reports/dataset_manifest_final/master_dataset_manifest_full_quality.csv",
+    "expected_recording_count": 2851,
+    "rwandan_train_count": 992,
+    "rwandan_test_count": 245,
+    "xenocanto_count": 545,
+    "nontarget_count": 869,
+    "biodcase_count": 200,
+    "protected_splits": ["testing"]
+  }
+}

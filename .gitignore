@@ -1,0 +1,137 @@
+# ==============================================================================
+# BioCASE Audio Annotation Pipeline - .gitignore
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Python Caches and Compilation Artifacts
+# ------------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+scratch/
+
+# ------------------------------------------------------------------------------
+# 2. Virtual Environments
+# ------------------------------------------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# ------------------------------------------------------------------------------
+# 3. IDE, Editor, and OS Local Settings
+# ------------------------------------------------------------------------------
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+ehthumbs.db
+
+# ------------------------------------------------------------------------------
+# 4. Audio Recordings, Media Files, and Raw Datasets
+# ------------------------------------------------------------------------------
+corpus/
+raw_source/
+Old/
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.m4a
+*.aac
+*.wma
+*.opus
+*.caf
+*.webm
+
+# ------------------------------------------------------------------------------
+# 5. Model Weights, Checkpoints, and Binary Exports
+# ------------------------------------------------------------------------------
+*.tflite
+*.bin
+*.pt
+*.pth
+*.onnx
+*.h5
+*.weights
+models/**/downloads/
+models/**/*.tflite
+models/rwandan_farmmonitoring/model-export-float32/
+models/rwandan_farmmonitoring/standalone-runner/tflite-model/
+models/rwandan_farmmonitoring/standalone-runner/model-parameters/
+models/rwandan_farmmonitoring/standalone-runner/edge-impulse-sdk/
+
+# ------------------------------------------------------------------------------
+# 6. Compiled Binaries and C++ Build Artifacts
+# ------------------------------------------------------------------------------
+*.exe
+*.o
+*.a
+*.dylib
+*.rsp
+build/
+bin/
+obj/
+models/rwandan_farmmonitoring/standalone-runner/build/
+models/rwandan_farmmonitoring/standalone-runner/source/*.o
+models/rwandan_farmmonitoring/standalone-runner/*.rsp
+
+# ------------------------------------------------------------------------------
+# 7. Pipeline Runs, Prediction Outputs, and Execution Logs
+# ------------------------------------------------------------------------------
+annotation_pipeline/runs/
+*.log
+reports/mp3_integrity/ffmpeg_logs/
+reports/duplicate_scan/audfprint_work/
+
+# ------------------------------------------------------------------------------
+# 8. Local Datasets, Production Manifests, and Staging Packages
+# ------------------------------------------------------------------------------
+reports/
+05_audio_quality_assessment_package/
+06_mp3_integrity_package/
+07_integrity_merge_package/
+07_quality_consolidation_package/
+stage05_audio_quality_package/
+BirdNET_analysis_params.csv
+
+# ------------------------------------------------------------------------------
+# 9. External Tools and Submodules
+# ------------------------------------------------------------------------------
+tools/audfprint/
+
+# ------------------------------------------------------------------------------
+# 10. Archives and Compressed Files
+# ------------------------------------------------------------------------------
+*.zip
+*.tar
+*.gz
+*.7z
+*.rar
+*.pklz
+*.pkl
+
+# ------------------------------------------------------------------------------
+# 11. Secrets, Credentials, and Environment Variables
+# ------------------------------------------------------------------------------
+*.key
+*.pem
+*.env
+*.env.*
+id_rsa*
+secrets.json
+credentials.json
