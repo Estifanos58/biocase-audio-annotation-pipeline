@@ -549,6 +549,234 @@ class TestMixedAcousticScenes(unittest.TestCase):
         self.assertFalse(ann.environmental_noise_detected)
         self.assertEqual(ann.environmental_conditions, "")
 
+    def test_external_ood_rwandan_pure_bird_preserved_not_quiet_background(self):
+        """Regression test for the 11,252 production audit intervals:
+        On external recordings where Rwandan outputs an OOD bird prediction (e.g. Chubbs_cis)
+        and BirdNET has no detection, the comparison stage marks pure_bird.
+        The annotation stage MUST preserve acoustic_scene_type = 'pure_bird',
+        never overwriting it to 'quiet_background', and retain candidate evidence explicitly.
+        """
+        r_pred = RwandanPrediction(
+            recording_id="rec_ext_01",
+            file_path="corpus/biodcase/XC12345.mp3",
+            start_sec=0.0,
+            end_sec=1.5,
+            window_index=0,
+            is_padded=False,
+            real_samples=48000,
+            actual_duration_sec=1.5,
+            valid_audio_fraction=1.0,
+            padding_samples=0,
+            bulbul_score=0.000,
+            chubbs_cis_score=0.999,
+            comwaxbill_score=0.000,
+            other_score=0.001,
+            red_billed_quelea_score=0.000,
+            village_weaver_score=0.000,
+            wbrchat_score=0.000,
+            yellow_fronted_canary_score=0.000,
+            winning_index=1,
+            winning_class="Chubbs_cis",
+            winning_score=0.999,
+            mapped_target_class="non_target_bird",
+            model_version="9",
+            model_exposure="external",
+            dsp_time_ms=5.0,
+            classification_time_ms=4.0,
+            status="ok",
+        )
+        b_pred = BirdNetPrediction(
+            recording_id="rec_ext_01",
+            file_path="corpus/biodcase/XC12345.mp3",
+            start_sec=0.0,
+            end_sec=3.0,
+            scientific_name="none",
+            common_name="none",
+            confidence=0.0,
+            mapped_target_class="",
+            is_target_species=False,
+            detection_status="no_detection",
+            model_version="2.4.0",
+            inference_config="{}",
+        )
+        pair = AlignedWindowPair(
+            comparison_id="comp_ext_01",
+            recording_id="rec_ext_01",
+            file_path="corpus/biodcase/XC12345.mp3",
+            overlap_start_sec=0.0,
+            overlap_end_sec=1.5,
+            temporal_overlap_sec=1.5,
+            temporal_iou=0.5,
+            shorter_window_coverage=1.0,
+            rwandan_pred=r_pred,
+            birdnet_pred=b_pred,
+            birdnet_candidates=[],
+        )
+
+        comp = self.comparator.compare_pair(pair, source="biodcase2026", source_label="bioacoustic")
+        self.assertEqual(comp.comparison_status, "no_detection")
+        self.assertEqual(comp.acoustic_scene_type, "pure_bird")
+        self.assertTrue(comp.has_bird_evidence)
+        self.assertFalse(comp.has_environmental_evidence)
+
+        ann = self.engine.annotate(comp)
+        # CRITICAL AUDIT REQUIREMENT: Scene MUST remain pure_bird, NOT quiet_background!
+        self.assertEqual(ann.acoustic_scene_type, "pure_bird")
+        self.assertEqual(ann.assigned_target_class, "")
+        self.assertEqual(ann.rule_applied, "RULE_NO_DETECTION")
+        # Candidate evidence is preserved, but no accepted detection above threshold
+        self.assertFalse(ann.bird_activity_detected)
+        self.assertFalse(ann.environmental_noise_detected)
+        self.assertTrue(ann.has_bird_evidence)
+        self.assertFalse(ann.has_environmental_evidence)
+        self.assertIn("Raw bird candidate evidence present", ann.unassigned_reason)
+        self.assertIn("Chubbs_cis", ann.evidence)
+
+    def test_low_confidence_birdnet_candidate_pure_bird_preserved(self):
+        """Low-confidence BirdNET candidate with Rwandan Other -> pure_bird preserved, not quiet background."""
+        r_pred = RwandanPrediction(
+            recording_id="rec_low_01",
+            file_path="corpus/low.wav",
+            start_sec=0.0,
+            end_sec=1.5,
+            window_index=0,
+            is_padded=False,
+            real_samples=48000,
+            actual_duration_sec=1.5,
+            valid_audio_fraction=1.0,
+            padding_samples=0,
+            bulbul_score=0.010,
+            chubbs_cis_score=0.010,
+            comwaxbill_score=0.010,
+            other_score=0.900,
+            red_billed_quelea_score=0.010,
+            village_weaver_score=0.010,
+            wbrchat_score=0.010,
+            yellow_fronted_canary_score=0.010,
+            winning_index=3,
+            winning_class="Other",
+            winning_score=0.900,
+            mapped_target_class="",
+            model_version="9",
+            model_exposure="external",
+            dsp_time_ms=5.0,
+            classification_time_ms=4.0,
+            status="ok",
+        )
+        b_pred = BirdNetPrediction(
+            recording_id="rec_low_01",
+            file_path="corpus/low.wav",
+            start_sec=0.0,
+            end_sec=3.0,
+            scientific_name="Branta canadensis",
+            common_name="Canada Goose",
+            confidence=0.20,
+            mapped_target_class="non_target_bird",
+            is_target_species=False,
+            detection_status="detected",
+            model_version="2.4.0",
+            inference_config="{}",
+        )
+        candidates = [{
+            "scientific_name": "Branta canadensis",
+            "common_name": "Canada Goose",
+            "confidence": 0.20,
+            "mapped_target_class": "non_target_bird",
+            "detection_status": "detected",
+        }]
+        pair = AlignedWindowPair(
+            comparison_id="comp_low_01",
+            recording_id="rec_low_01",
+            file_path="corpus/low.wav",
+            overlap_start_sec=0.0,
+            overlap_end_sec=1.5,
+            temporal_overlap_sec=1.5,
+            temporal_iou=0.5,
+            shorter_window_coverage=1.0,
+            rwandan_pred=r_pred,
+            birdnet_pred=b_pred,
+            birdnet_candidates=candidates,
+        )
+
+        comp = self.comparator.compare_pair(pair, source="non_target_bird", source_label="goose")
+        ann = self.engine.annotate(comp)
+        self.assertEqual(ann.acoustic_scene_type, "pure_bird")
+        self.assertEqual(ann.assigned_target_class, "")
+        self.assertFalse(ann.bird_activity_detected)
+        self.assertTrue(ann.has_bird_evidence)
+
+    def test_independent_bird_and_env_signals_both_true(self):
+        """Verifies bird_activity_detected and environmental_noise_detected remain independent signals."""
+        comp = self.comparator.compare_pair(
+            AlignedWindowPair(
+                comparison_id="comp_indep_01",
+                recording_id="rec_indep_01",
+                file_path="corpus/indep.wav",
+                overlap_start_sec=0.0,
+                overlap_end_sec=1.5,
+                temporal_overlap_sec=1.5,
+                temporal_iou=0.5,
+                shorter_window_coverage=1.0,
+                rwandan_pred=RwandanPrediction(
+                    recording_id="rec_indep_01",
+                    file_path="corpus/indep.wav",
+                    start_sec=0.0,
+                    end_sec=1.5,
+                    window_index=0,
+                    is_padded=False,
+                    real_samples=48000,
+                    actual_duration_sec=1.5,
+                    valid_audio_fraction=1.0,
+                    padding_samples=0,
+                    bulbul_score=0.95,
+                    chubbs_cis_score=0.01,
+                    comwaxbill_score=0.01,
+                    other_score=0.01,
+                    red_billed_quelea_score=0.01,
+                    village_weaver_score=0.01,
+                    wbrchat_score=0.01,
+                    yellow_fronted_canary_score=0.01,
+                    winning_index=0,
+                    winning_class="Bulbul",
+                    winning_score=0.95,
+                    mapped_target_class="common_bulbul",
+                    model_version="9",
+                    model_exposure="in_sample",
+                    dsp_time_ms=5.0,
+                    classification_time_ms=4.0,
+                    status="ok",
+                ),
+                birdnet_pred=BirdNetPrediction(
+                    recording_id="rec_indep_01",
+                    file_path="corpus/indep.wav",
+                    start_sec=0.0,
+                    end_sec=3.0,
+                    scientific_name="Pycnonotus barbatus",
+                    common_name="Common Bulbul",
+                    confidence=0.88,
+                    mapped_target_class="common_bulbul",
+                    is_target_species=True,
+                    detection_status="detected",
+                    model_version="2.4.0",
+                    inference_config="{}",
+                ),
+                birdnet_candidates=[
+                    {"common_name": "Common Bulbul", "confidence": 0.88, "mapped_target_class": "common_bulbul"},
+                    {"common_name": "Engine", "confidence": 0.65, "mapped_target_class": "environment_sounds"},
+                ],
+            )
+        )
+        self.assertEqual(comp.acoustic_scene_type, "mixed_bird_and_environment")
+        self.assertTrue(comp.has_bird_evidence)
+        self.assertTrue(comp.has_environmental_evidence)
+
+        ann = self.engine.annotate(comp)
+        self.assertEqual(ann.acoustic_scene_type, "mixed_bird_and_environment")
+        self.assertTrue(ann.bird_activity_detected)
+        self.assertTrue(ann.environmental_noise_detected)
+        self.assertTrue(ann.has_bird_evidence)
+        self.assertTrue(ann.has_environmental_evidence)
+
 
 if __name__ == "__main__":
     unittest.main()

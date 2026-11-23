@@ -34,6 +34,19 @@ BIRDNET_TARGET_MAP = {
     "common bulbul": "common_bulbul",
 }
 
+# 9 Supported Anthropogenic and Domestic Active Non-Event Classes
+SUPPORTED_ENVIRONMENTAL_CLASSES = {
+    "engine",
+    "power tools",
+    "human vocal",
+    "human non-vocal",
+    "human whistle",
+    "dog",
+    "fireworks",
+    "gunshot, gunfire",
+    "siren",
+}
+
 # Non-avian supported active sound labels / keywords in BirdNET V2.4
 # Note: Auxiliary training tokens (Noise_Noise, Environmental_Environmental) are excluded
 NON_AVIAN_KEYWORDS = {
@@ -42,7 +55,7 @@ NON_AVIAN_KEYWORDS = {
     # Amphibians (frogs, toads, spadefoots, chorus frogs) from Macaulay non-avian catalog
     "frog", "toad", "treefrog", "bullfrog", "spadefoot", "chorus frog", "peeper",
     # Insects (crickets, katydids, cicadas, bees) from Macaulay non-avian catalog
-    "cricket", "katydid", "cicada", "bee",
+    "cricket", "katydid", "cicada",
     # Mammals (squirrels, chipmunks, monkey, deer, wolf, coyote) from Macaulay non-avian catalog
     "squirrel", "chipmunk", "monkey", "deer", "wolf", "coyote",
 }
@@ -71,6 +84,15 @@ AVIAN_NAME_EXCEPTIONS = {
 }
 
 
+def _is_bee_eater(sci_lower: str, com_lower: str) -> bool:
+    """Detects whether a species belongs to the Bee-eater family (Meropidae)."""
+    if "bee-eater" in com_lower or "beeeater" in com_lower or "bee eater" in com_lower:
+        return True
+    if sci_lower.startswith("merops") or "meropidae" in sci_lower:
+        return True
+    return False
+
+
 def _load_ebird_taxonomy() -> Tuple[Set[str], Set[str]]:
     """Loads authoritative species labels from birdnet_analyzer eBird taxonomy codes."""
     avian = set()
@@ -85,7 +107,7 @@ def _load_ebird_taxonomy() -> Tuple[Set[str], Set[str]]:
             # 9 Supported active anthropogenic and domestic non-event classes in BirdNET V2.4
             active_non_event_keys = {
                 'dogdog', 'engine', 'frwrks', 'gungun', 'gun',
-                'humnon', 'humvoc', 'humwhi', 'powtoo', 'siren', 'siren1'
+                'humnov', 'humnon', 'humvoc', 'humwhi', 'powtoo', 'siren', 'siren1'
             }
             # Auxiliary training tokens (Noise_Noise and Environmental_Environmental)
             auxiliary_codes = {'nocall', 'envrnm'}
@@ -108,6 +130,7 @@ def _load_ebird_taxonomy() -> Tuple[Set[str], Set[str]]:
 
 
 KNOWN_AVIAN_SPECIES, KNOWN_NON_AVIAN_SPECIES = _load_ebird_taxonomy()
+ENVIRONMENTAL_WHITELIST = SUPPORTED_ENVIRONMENTAL_CLASSES | KNOWN_NON_AVIAN_SPECIES
 
 
 @dataclass
@@ -163,12 +186,15 @@ class BirdNetAdapter:
         """Maps BirdNET species detection to target taxonomy class.
 
         Audit Rules:
-        1. Non-events (silence, no_detection, none, noise/nocall) -> ("", False)
+        1. Non-events (silence, no_detection, none, noise/nocall, envrnm) -> ("", False)
         2. Target species (Quelea, Weaver, Bulbul) -> (target_class, True)
-        3. Avian name exceptions (Rain Quail, Catbird, Frogmouth, etc.) -> ("non_target_bird", False)
-        4. Positive non-avian biophony and abiotic/anthropogenic sounds -> ("environment_sounds", False)
-        5. Known avian species in authoritative catalog -> ("non_target_bird", False)
-        6. Unknown / Unrecognized labels -> ("", False) [DO NOT GUESS; preserve as unassigned]
+        3. Avian protection:
+           a. All Bee-eaters (European, Blue-cheeked, Green, etc. / Meropidae) -> ("non_target_bird", False)
+           b. Avian name exceptions (Rain Quail, Catbird, Frogmouth, etc.) -> ("non_target_bird", False)
+           c. Known avian species in authoritative catalog -> ("non_target_bird", False)
+        4. Explicit environmental sound whitelist:
+           Recognized non-avian anthropogenic, domestic, and Macaulay biophony -> ("environment_sounds", False)
+        5. Unknown / Unrecognized labels -> ("", False) [DO NOT GUESS; preserve as unassigned]
         """
         sci_lower = (sci_name or "").strip().lower()
         com_lower = (com_name or "").strip().lower()
@@ -183,22 +209,31 @@ class BirdNetAdapter:
         if com_lower in BIRDNET_TARGET_MAP:
             return BIRDNET_TARGET_MAP[com_lower], True
 
-        # 3. Check for avian exceptions first (e.g. Rain Quail, Squirrel Cuckoo, Catbird, Frogmouth)
+        # 3. Avian protection:
+        # a. All Bee-eaters (Merops / Meropidae) must map to non_target_bird
+        if _is_bee_eater(sci_lower, com_lower):
+            return "non_target_bird", False
+
+        # b. Avian exceptions (Rain Quail, Squirrel Cuckoo, Catbird, Frogmouth)
         if any(exc in com_lower for exc in AVIAN_NAME_EXCEPTIONS):
             return "non_target_bird", False
 
-        # 4. Check for positive non-avian animal, environmental or anthropogenic classes
-        if sci_lower in KNOWN_NON_AVIAN_SPECIES or com_lower in KNOWN_NON_AVIAN_SPECIES:
+        # c. Authoritative known avian species catalog
+        if sci_lower in KNOWN_AVIAN_SPECIES or com_lower in KNOWN_AVIAN_SPECIES:
+            return "non_target_bird", False
+
+        # 4. Explicit environmental sound whitelist
+        if sci_lower in ENVIRONMENTAL_WHITELIST or com_lower in ENVIRONMENTAL_WHITELIST:
             return "environment_sounds", False
 
         for kw in NON_AVIAN_KEYWORDS:
             pattern = rf"\b{re.escape(kw)}\b"
             if re.search(pattern, com_lower) or re.search(pattern, sci_lower):
-                return "environment_sounds", False
+                if not _is_bee_eater(sci_lower, com_lower):
+                    return "environment_sounds", False
 
-        # 5. Check if known avian species in authoritative catalog
-        if sci_lower in KNOWN_AVIAN_SPECIES or com_lower in KNOWN_AVIAN_SPECIES:
-            return "non_target_bird", False
+        # 5. Unknown / unrecognized labels -> do not guess!
+        return "", False
 
         # 6. If catalog was loaded and label is not recognized: DO NOT GUESS! Preserve as unassigned.
         if KNOWN_AVIAN_SPECIES:

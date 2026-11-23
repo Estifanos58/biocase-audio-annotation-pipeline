@@ -200,6 +200,7 @@ class PipelineOrchestrator:
         source_filter: Optional[str] = None,
         pilot_mode: bool = False,
         count_per_group: int = 2,
+        include_extra_recording_ids: Optional[List[str]] = None,
     ) -> List[RecordingRecord]:
         """Loads and validates inventory, writing inventory.csv to run_dir."""
         logger.info("Building recording inventory...")
@@ -210,7 +211,7 @@ class PipelineOrchestrator:
 
         if pilot_mode:
             logger.info("Selecting representative pilot subset across 7 stratified groups (count_per_group=%d)...", count_per_group)
-            records = loader.get_pilot_records(count_per_group=count_per_group)
+            records = loader.get_pilot_records(count_per_group=count_per_group, include_extra_recording_ids=include_extra_recording_ids)
         elif source_filter:
             records = [r for r in records if r.source == source_filter]
             logger.info("Filtered inventory by source '%s': %d records", source_filter, len(records))
@@ -272,32 +273,6 @@ class PipelineOrchestrator:
         records = self._load_run_inventory()
         out_csv = os.path.join(self.birdnet_dir, "birdnet_predictions.csv")
 
-        completed_ids: Set[str] = set()
-        existing_predictions: List[BirdNetPrediction] = []
-
-        if self.resume and os.path.exists(out_csv):
-            with open(out_csv, "r", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                for r in reader:
-                    completed_ids.add(r["recording_id"])
-                    existing_predictions.append(
-                        BirdNetPrediction(
-                            recording_id=r["recording_id"],
-                            file_path=r["file_path"],
-                            start_sec=float(r["start_sec"]),
-                            end_sec=float(r["end_sec"]),
-                            scientific_name=r["scientific_name"],
-                            common_name=r["common_name"],
-                            confidence=float(r["confidence"]),
-                            mapped_target_class=r["mapped_target_class"],
-                            is_target_species=r["is_target_species"].lower() == "true",
-                            detection_status=r["detection_status"],
-                            model_version=r["model_version"],
-                            inference_config=r["inference_config"],
-                        )
-                    )
-            logger.info("Resuming BirdNET: %d recordings already completed", len(completed_ids))
-
         bn_cfg = self.config["birdnet"]
         adapter = BirdNetAdapter(
             min_conf=bn_cfg["min_conf"],
@@ -308,6 +283,51 @@ class PipelineOrchestrator:
             model_version=bn_cfg["version"],
             window_duration_sec=bn_cfg.get("window_duration_sec", 3.0),
         )
+
+        completed_ids: Set[str] = set()
+        existing_predictions: List[BirdNetPrediction] = []
+
+        if self.resume and os.path.exists(out_csv):
+            from annotation_pipeline.src.birdnet.birdnet_adapter import NON_EVENT_LABELS
+            with open(out_csv, "r", encoding="utf-8-sig") as f:
+                reader = csv.DictReader(f)
+                for r in reader:
+                    completed_ids.add(r["recording_id"])
+                    sci = r["scientific_name"]
+                    com = r["common_name"]
+                    if sci and sci != "none":
+                        mapped_cls, is_tgt = adapter.map_species(sci, com)
+                        sci_l = sci.lower()
+                        if sci_l in NON_EVENT_LABELS:
+                            det_status = "no_detection"
+                        elif not mapped_cls:
+                            det_status = "unrecognized_label"
+                        else:
+                            det_status = "detected"
+                    else:
+                        mapped_cls = r.get("mapped_target_class", "")
+                        is_tgt = str(r.get("is_target_species", "false")).lower() == "true"
+                        det_status = r.get("detection_status", "no_detection")
+
+                    existing_predictions.append(
+                        BirdNetPrediction(
+                            recording_id=r["recording_id"],
+                            file_path=r["file_path"],
+                            start_sec=float(r["start_sec"]),
+                            end_sec=float(r["end_sec"]),
+                            scientific_name=sci,
+                            common_name=com,
+                            confidence=float(r["confidence"]),
+                            mapped_target_class=mapped_cls,
+                            is_target_species=is_tgt,
+                            detection_status=det_status,
+                            model_version=r["model_version"],
+                            inference_config=r["inference_config"],
+                        )
+                    )
+            # Re-export to keep persisted CSV in sync with latest taxonomy mappings
+            adapter.export_predictions_csv(existing_predictions, out_csv)
+            logger.info("Resuming BirdNET: %d recordings already completed (taxonomy verified/remapped)", len(completed_ids))
 
         all_predictions = list(existing_predictions)
         pending_records = [rec for rec in records if rec.recording_id not in completed_ids]
@@ -452,20 +472,48 @@ class PipelineOrchestrator:
         if not os.path.exists(b_csv) or not os.path.exists(r_csv):
             raise FileNotFoundError("Missing prediction CSVs. Run 'run-birdnet' and 'run-rwandan' first.")
 
+        bn_cfg = self.config.get("birdnet", {})
+        bn_adapter = BirdNetAdapter(
+            min_conf=bn_cfg.get("min_conf", 0.05),
+            overlap=bn_cfg.get("overlap", 0.0),
+            threads=bn_cfg.get("threads", 4),
+            batch_size=bn_cfg.get("batch_size", 1),
+            sensitivity=bn_cfg.get("sensitivity", 1.0),
+            model_version=bn_cfg.get("version", "2.4"),
+            window_duration_sec=bn_cfg.get("window_duration_sec", 3.0),
+        )
+        from annotation_pipeline.src.birdnet.birdnet_adapter import NON_EVENT_LABELS
+
         b_by_rec: Dict[str, List[BirdNetPrediction]] = {}
         with open(b_csv, "r", encoding="utf-8-sig") as f:
             for r in csv.DictReader(f):
+                sci = r["scientific_name"]
+                com = r["common_name"]
+                if sci and sci != "none":
+                    mapped_cls, is_tgt = bn_adapter.map_species(sci, com)
+                    sci_l = sci.lower()
+                    if sci_l in NON_EVENT_LABELS:
+                        det_status = "no_detection"
+                    elif not mapped_cls:
+                        det_status = "unrecognized_label"
+                    else:
+                        det_status = "detected"
+                else:
+                    mapped_cls = r.get("mapped_target_class", "")
+                    is_tgt = str(r.get("is_target_species", "false")).lower() == "true"
+                    det_status = r.get("detection_status", "no_detection")
+
                 p = BirdNetPrediction(
                     recording_id=r["recording_id"],
                     file_path=r["file_path"],
                     start_sec=float(r["start_sec"]),
                     end_sec=float(r["end_sec"]),
-                    scientific_name=r["scientific_name"],
-                    common_name=r["common_name"],
+                    scientific_name=sci,
+                    common_name=com,
                     confidence=float(r["confidence"]),
-                    mapped_target_class=r["mapped_target_class"],
-                    is_target_species=r["is_target_species"].lower() == "true",
-                    detection_status=r["detection_status"],
+                    mapped_target_class=mapped_cls,
+                    is_target_species=is_tgt,
+                    detection_status=det_status,
                     model_version=r["model_version"],
                     inference_config=r["inference_config"],
                 )
@@ -640,9 +688,9 @@ class PipelineOrchestrator:
         summary = generator.generate_all_reports()
         logger.info("Reports successfully generated in %s", os.path.join(self.run_dir, "final"))
 
-    def run_pilot(self, count_per_group: int = 2) -> Dict:
-        """Runs complete pilot pipeline on a diverse subset (14-21 recordings) with process-tree benchmarking."""
-        logger.info("=== STARTING PILOT RUN (PHASE 2.3) ===")
+    def run_pilot(self, count_per_group: int = 2, include_extra_recording_ids: Optional[List[str]] = None) -> Dict:
+        """Runs complete pilot pipeline on a diverse subset (14-22 recordings) with process-tree benchmarking."""
+        logger.info("=== STARTING PILOT RUN (PHASE 2.6) ===")
         import platform
         import psutil
 
@@ -659,7 +707,7 @@ class PipelineOrchestrator:
         self.cmd_inspect_model()
 
         t_inv0 = time.time()
-        self.cmd_build_inventory(pilot_mode=True, count_per_group=count_per_group)
+        self.cmd_build_inventory(pilot_mode=True, count_per_group=count_per_group, include_extra_recording_ids=include_extra_recording_ids)
         t_inv = round(time.time() - t_inv0, 3)
 
         t_bn0 = time.time()
@@ -849,7 +897,7 @@ def main():
     elif args.command == "report":
         orchestrator.cmd_report()
     elif args.command == "pilot":
-        orchestrator.run_pilot(count_per_group=args.count_per_group)
+        orchestrator.run_pilot(count_per_group=args.count_per_group, include_extra_recording_ids=["rec_a6d569ba1cb8"])
     elif args.command == "all":
         orchestrator.cmd_inspect_model()
         orchestrator.cmd_build_inventory(limit=args.limit, source_filter=args.source)

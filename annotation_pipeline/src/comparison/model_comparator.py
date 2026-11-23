@@ -148,24 +148,34 @@ class ModelComparator:
 
             # Detect bird candidates across primary and all candidates
             bird_candidates = []
+            raw_bird_candidates = []
             target_species = {"red_billed_quelea", "village_weaver", "common_bulbul"}
             valid_bird_classes = target_species | {"non_target_bird"}
 
             for c in candidates:
                 c_map = c.get("mapped_target_class", "")
                 c_conf = c.get("confidence", 0.0)
-                if c_map in valid_bird_classes and c_conf >= self.birdnet_threshold:
-                    bird_candidates.append(c)
+                if c_map in valid_bird_classes:
+                    if c_conf >= 0.05:
+                        raw_bird_candidates.append(c)
+                    if c_conf >= self.birdnet_threshold:
+                        bird_candidates.append(c)
 
-            if b_pred and b_pred.mapped_target_class in valid_bird_classes and b_conf >= self.birdnet_threshold:
-                if not any(c.get("common_name") == b_pred.common_name for c in bird_candidates):
+            if b_pred and b_pred.mapped_target_class in valid_bird_classes:
+                if b_conf >= 0.05 and not any(c.get("common_name") == b_pred.common_name for c in raw_bird_candidates):
+                    raw_bird_candidates.append({
+                        "common_name": b_pred.common_name,
+                        "confidence": b_conf,
+                        "mapped_target_class": b_pred.mapped_target_class
+                    })
+                if b_conf >= self.birdnet_threshold and not any(c.get("common_name") == b_pred.common_name for c in bird_candidates):
                     bird_candidates.append({
                         "common_name": b_pred.common_name,
                         "confidence": b_conf,
                         "mapped_target_class": b_pred.mapped_target_class
                     })
 
-            has_bird = bool(bird_candidates) or (r_map in valid_bird_classes) or (b_map in valid_bird_classes)
+            has_bird = bool(raw_bird_candidates) or (r_map in valid_bird_classes) or (b_map in valid_bird_classes)
 
             # Assign acoustic scene type
             if has_bird and has_env:

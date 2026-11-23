@@ -172,6 +172,7 @@ class ManifestLoader:
         self,
         count_per_group: int = 3,
         seed: int = 42,
+        include_extra_recording_ids: Optional[List[str]] = None,
     ) -> List[RecordingRecord]:
         """Selects a representative pilot set of recordings across all sources and formats.
 
@@ -235,6 +236,12 @@ class ManifestLoader:
             else:
                 selected.extend(rng.sample(r_list, min(count_per_group, len(r_list))))
             pilot.extend(selected)
+
+        if include_extra_recording_ids:
+            rec_map = {r.recording_id: r for r in self.records}
+            for rec_id in include_extra_recording_ids:
+                if rec_id in rec_map and not any(p.recording_id == rec_id for p in pilot):
+                    pilot.append(rec_map[rec_id])
 
         logger.info("Selected %d pilot recordings across %d groups", len(pilot), len(groups))
         return pilot

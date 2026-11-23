@@ -98,6 +98,47 @@ class TestPipelineEvaluator(unittest.TestCase):
             self.assertIsNone(metrics["recall"])
             self.assertIsNone(metrics["f1_score"])
 
+    def test_insufficient_audio_and_failures_excluded_from_denominator(self):
+        """Verifies insufficient_audio and inference failures do not silently inflate denominators."""
+        anno_path = os.path.join(self.final_dir, "automated_annotations.csv")
+        with open(anno_path, "a", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=[
+                "recording_id", "interval_start_sec", "interval_end_sec",
+                "assigned_target_class", "unassigned_reason", "rule_applied",
+                "evidence", "comparison_status", "model_exposure", "source_label"
+            ])
+            # Append an insufficient audio record
+            writer.writerow({
+                "recording_id": "rec_01", "interval_start_sec": "3.0", "interval_end_sec": "3.15",
+                "assigned_target_class": "", "unassigned_reason": "insufficient_audio",
+                "rule_applied": "RULE_INSUFFICIENT_AUDIO", "evidence": "duration < 0.50s",
+                "comparison_status": "insufficient_audio", "model_exposure": "in_sample", "source_label": "red_billed_quelea"
+            })
+            # Append an inference failure record
+            writer.writerow({
+                "recording_id": "rec_02", "interval_start_sec": "1.5", "interval_end_sec": "3.0",
+                "assigned_target_class": "", "unassigned_reason": "inference_failure",
+                "rule_applied": "RULE_INFERENCE_FAILURE", "evidence": "runner crash",
+                "comparison_status": "inference_failed", "model_exposure": "held_out_test", "source_label": "non_target_bird"
+            })
+
+        evaluator = PipelineEvaluator(self.test_dir)
+        report = evaluator.run_evaluation()
+
+        self.assertEqual(report["total_intervals_evaluated"], 5)
+        self.assertEqual(report["valid_processed_intervals"], 3)
+        self.assertEqual(report["excluded_insufficient_audio_intervals"], 1)
+        self.assertEqual(report["inference_failures"], 1)
+
+        overall = report["overall_metrics"]
+        self.assertEqual(overall["total_intervals"], 5)
+        self.assertEqual(overall["valid_processed_intervals"], 3)
+        self.assertEqual(overall["excluded_insufficient_audio"], 1)
+        self.assertEqual(overall["inference_failures"], 1)
+        self.assertEqual(overall["assigned_intervals"], 2)
+        # Denominator is 3, NOT 5!
+        self.assertAlmostEqual(overall["coverage"], 2 / 3, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -120,6 +120,14 @@ class PipelineValidator:
         else:
             checks["annotations_validation"] = {"passed": False, "error": f"File missing: {a_path}"}
 
+        # 6. Validate comparison and annotation consistency
+        if os.path.exists(c_path) and os.path.exists(a_path):
+            total += 1
+            cons_res = self._validate_comparison_annotations_consistency(c_path, a_path)
+            checks["consistency_validation"] = cons_res
+            if cons_res["passed"]:
+                passed += 1
+
         is_valid = (passed == total) and (total > 0)
         report = ValidationReport(
             run_dir=self.run_dir,
@@ -164,6 +172,7 @@ class PipelineValidator:
     def _validate_birdnet_file(self, path: str) -> Dict:
         issues = []
         row_count = 0
+        seen_keys = set()
         with open(path, "r", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             required = ["recording_id", "start_sec", "end_sec", "confidence", "mapped_target_class", "detection_status"]
@@ -173,13 +182,30 @@ class PipelineValidator:
 
             for idx, row in enumerate(reader):
                 row_count += 1
+                rec_id = row.get("recording_id", "")
                 try:
                     s = float(row.get("start_sec", 0.0))
                     e = float(row.get("end_sec", 0.0))
-                    if s < 0.0 or e < s:
-                        issues.append(f"Row {idx}: Invalid interval [{s}, {e}]")
+                    if s < 0.0 or e < 0.0:
+                        issues.append(f"Row {idx} ({rec_id}): Negative timestamp [{s}, {e}]")
+                    if e <= s:
+                        issues.append(f"Row {idx} ({rec_id}): Zero-duration or inverted interval [{s}, {e}]")
                 except ValueError:
                     issues.append(f"Row {idx}: Malformed timestamps")
+
+                # Candidate identity key
+                sci = row.get("scientific_name", "").strip()
+                key = (rec_id, round(s, 4), round(e, 4), sci)
+                if key in seen_keys:
+                    issues.append(f"Row {idx} ({rec_id}): Duplicate candidate key {key}")
+                seen_keys.add(key)
+
+                try:
+                    conf = float(row.get("confidence", 0.0))
+                    if conf < 0.0 or conf > 1.0:
+                        issues.append(f"Row {idx} ({rec_id}): Confidence out of range [{conf}]")
+                except ValueError:
+                    issues.append(f"Row {idx} ({rec_id}): Malformed confidence")
 
                 cls = row.get("mapped_target_class", "").strip()
                 if cls not in ALLOWED_TAXONOMY_CLASSES:
@@ -195,6 +221,7 @@ class PipelineValidator:
     def _validate_rwandan_file(self, path: str) -> Dict:
         issues = []
         row_count = 0
+        seen_keys = set()
         with open(path, "r", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             required = [
@@ -212,15 +239,53 @@ class PipelineValidator:
                 if col not in reader.fieldnames:
                     issues.append(f"Missing column: {col}")
 
+            has_audit_fields = all(k in reader.fieldnames for k in ["real_samples", "actual_duration_sec", "valid_audio_fraction"])
+            if not has_audit_fields:
+                issues.append("Missing required audit fields: real_samples, actual_duration_sec, valid_audio_fraction")
+
             for idx, row in enumerate(reader):
                 row_count += 1
+                rec_id = row.get("recording_id", "")
                 try:
                     s = float(row.get("start_sec", 0.0))
                     e = float(row.get("end_sec", 0.0))
-                    if s < 0.0 or e < s:
-                        issues.append(f"Row {idx}: Invalid interval [{s}, {e}]")
+                    if s < 0.0 or e < 0.0:
+                        issues.append(f"Row {idx} ({rec_id}): Negative timestamp [{s}, {e}]")
+                    if e <= s:
+                        issues.append(f"Row {idx} ({rec_id}): Zero-duration or inverted interval [{s}, {e}]")
                 except ValueError:
                     issues.append(f"Row {idx}: Malformed timestamps")
+
+                key = (rec_id, round(s, 4), round(e, 4))
+                if key in seen_keys:
+                    issues.append(f"Row {idx} ({rec_id}): Duplicate interval key {key}")
+                seen_keys.add(key)
+
+                # Duration, fraction, and underfilled window validation
+                status = row.get("status", "ok")
+                try:
+                    real_samples = int(row.get("real_samples", 48000))
+                    actual_dur = float(row.get("actual_duration_sec", 1.5))
+                    valid_frac = float(row.get("valid_audio_fraction", 1.0))
+
+                    if real_samples <= 0:
+                        issues.append(f"Row {idx} ({rec_id}): Non-positive real_samples ({real_samples})")
+                    if actual_dur <= 0.0:
+                        issues.append(f"Row {idx} ({rec_id}): Non-positive actual_duration_sec ({actual_dur})")
+                    if valid_frac < 0.0 or valid_frac > 1.0:
+                        issues.append(f"Row {idx} ({rec_id}): valid_audio_fraction out of bounds ({valid_frac})")
+
+                    # Check minimum usable-audio policy (0.50s / 16000 samples)
+                    if actual_dur < 0.50:
+                        if status != "insufficient_audio":
+                            issues.append(f"Row {idx} ({rec_id}): Underfilled window ({actual_dur:.3f}s < 0.50s) classified as '{status}' instead of 'insufficient_audio'")
+                    if status == "insufficient_audio":
+                        win_score = float(row.get("winning_score", 0.0))
+                        win_cls = row.get("winning_class", "")
+                        if win_score > 0.0 or win_cls != "none":
+                            issues.append(f"Row {idx} ({rec_id}): insufficient_audio has non-zero predictions (class={win_cls}, score={win_score})")
+                except ValueError:
+                    issues.append(f"Row {idx} ({rec_id}): Malformed audit metrics")
 
                 cls = row.get("mapped_target_class", "").strip()
                 if cls not in ALLOWED_TAXONOMY_CLASSES:
@@ -241,11 +306,14 @@ class PipelineValidator:
     def _validate_comparison_file(self, path: str) -> Dict:
         issues = []
         row_count = 0
+        seen_keys = set()
         with open(path, "r", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             required = [
                 "comparison_id",
                 "recording_id",
+                "overlap_start_sec",
+                "overlap_end_sec",
                 "temporal_overlap_sec",
                 "temporal_iou",
                 "shorter_window_coverage",
@@ -258,9 +326,56 @@ class PipelineValidator:
 
             for idx, row in enumerate(reader):
                 row_count += 1
+                rec_id = row.get("recording_id", "")
                 status = row.get("comparison_status", "")
                 if not status:
                     issues.append(f"Row {idx}: Missing comparison_status")
+
+                try:
+                    s = float(row.get("overlap_start_sec", 0.0))
+                    e = float(row.get("overlap_end_sec", 0.0))
+                    if s < 0.0 or e < 0.0:
+                        issues.append(f"Row {idx} ({rec_id}): Negative timestamp [{s}, {e}]")
+                    if e <= s:
+                        issues.append(f"Row {idx} ({rec_id}): Zero-duration or inverted interval [{s}, {e}]")
+                except ValueError:
+                    issues.append(f"Row {idx}: Malformed timestamps")
+
+                key = (rec_id, round(s, 4), round(e, 4))
+                if key in seen_keys:
+                    issues.append(f"Row {idx} ({rec_id}): Duplicate interval key {key}")
+                seen_keys.add(key)
+
+                try:
+                    overlap_sec = float(row.get("temporal_overlap_sec", 0.0))
+                    iou = float(row.get("temporal_iou", 0.0))
+                    cov = float(row.get("shorter_window_coverage", 0.0))
+
+                    if overlap_sec < 0.0:
+                        issues.append(f"Row {idx} ({rec_id}): Negative temporal overlap ({overlap_sec})")
+                    if iou < 0.0 or iou > 1.0:
+                        issues.append(f"Row {idx} ({rec_id}): Invalid temporal_iou ({iou})")
+                    if cov < 0.0 or cov > 1.0:
+                        issues.append(f"Row {idx} ({rec_id}): Invalid shorter_window_coverage ({cov})")
+                    if overlap_sec == 0.0 and iou > 0.0:
+                        issues.append(f"Row {idx} ({rec_id}): IoU > 0 ({iou}) for zero temporal overlap")
+                except ValueError:
+                    issues.append(f"Row {idx} ({rec_id}): Malformed overlap/IoU values")
+
+                # Insufficient audio handling
+                if status == "insufficient_audio":
+                    agree = row.get("agreement", "")
+                    scene = row.get("acoustic_scene_type", "")
+                    if agree in ("True", "true", "1"):
+                        issues.append(f"Row {idx} ({rec_id}): insufficient_audio has agreement=True")
+                    if scene != "unknown":
+                        issues.append(f"Row {idx} ({rec_id}): insufficient_audio has scene='{scene}' instead of 'unknown'")
+
+                # Inference failure handling
+                if status == "inference_failed":
+                    agree = row.get("agreement", "")
+                    if agree in ("True", "true", "1"):
+                        issues.append(f"Row {idx} ({rec_id}): inference_failed has agreement=True")
 
         return {
             "passed": len(issues) == 0,
@@ -272,6 +387,7 @@ class PipelineValidator:
     def _validate_annotations_file(self, path: str) -> Dict:
         issues = []
         row_count = 0
+        seen_keys = set()
         class_counts = {}
 
         with open(path, "r", encoding="utf-8-sig") as f:
@@ -296,6 +412,22 @@ class PipelineValidator:
 
             for idx, row in enumerate(reader):
                 row_count += 1
+                rec_id = row.get("recording_id", "")
+                try:
+                    s = float(row.get("interval_start_sec", 0.0))
+                    e = float(row.get("interval_end_sec", 0.0))
+                    if s < 0.0 or e < 0.0:
+                        issues.append(f"Row {idx} ({rec_id}): Negative timestamp [{s}, {e}]")
+                    if e <= s:
+                        issues.append(f"Row {idx} ({rec_id}): Zero-duration or inverted interval [{s}, {e}]")
+                except ValueError:
+                    issues.append(f"Row {idx}: Malformed timestamps")
+
+                key = (rec_id, round(s, 4), round(e, 4))
+                if key in seen_keys:
+                    issues.append(f"Row {idx} ({rec_id}): Duplicate interval key {key}")
+                seen_keys.add(key)
+
                 cls = row.get("assigned_target_class", "").strip()
                 class_counts[cls or "unassigned"] = class_counts.get(cls or "unassigned", 0) + 1
 
@@ -310,10 +442,93 @@ class PipelineValidator:
                     if not reason:
                         issues.append(f"Row {idx}: Unassigned record without an explicit reason")
 
+                try:
+                    overlap_sec = float(row.get("temporal_overlap_sec", 0.0))
+                    iou = float(row.get("temporal_iou", 0.0))
+                    if iou < 0.0 or iou > 1.0:
+                        issues.append(f"Row {idx} ({rec_id}): Invalid temporal_iou ({iou})")
+                    if overlap_sec == 0.0 and iou > 0.0:
+                        issues.append(f"Row {idx} ({rec_id}): IoU > 0 ({iou}) for zero temporal overlap")
+                except ValueError:
+                    issues.append(f"Row {idx} ({rec_id}): Malformed temporal metrics")
+
+                # Insufficient audio handling
+                status = row.get("comparison_status", "")
+                rule = row.get("rule_applied", "")
+                scene = row.get("acoustic_scene_type", "")
+                if status == "insufficient_audio":
+                    if rule != "RULE_INSUFFICIENT_AUDIO":
+                        issues.append(f"Row {idx} ({rec_id}): insufficient_audio has rule='{rule}' instead of 'RULE_INSUFFICIENT_AUDIO'")
+                    if cls != "":
+                        issues.append(f"Row {idx} ({rec_id}): insufficient_audio has assigned_class='{cls}'")
+                    if scene != "unknown":
+                        issues.append(f"Row {idx} ({rec_id}): insufficient_audio has scene='{scene}' instead of 'unknown'")
+
+                # Inference failure handling
+                if status == "inference_failed":
+                    if rule != "RULE_INFERENCE_FAILURE":
+                        issues.append(f"Row {idx} ({rec_id}): inference_failed has rule='{rule}' instead of 'RULE_INFERENCE_FAILURE'")
+                    if cls != "":
+                        issues.append(f"Row {idx} ({rec_id}): inference_failed has assigned_class='{cls}'")
+
         return {
             "passed": len(issues) == 0,
             "row_count": row_count,
             "class_distribution": class_counts,
+            "issue_count": len(issues),
+            "sample_issues": issues[:5],
+        }
+
+    def _validate_comparison_annotations_consistency(self, c_path: str, a_path: str) -> Dict:
+        """Validates 1:1 consistency between model_comparison.csv and automated_annotations.csv."""
+        issues = []
+        with open(c_path, "r", encoding="utf-8-sig") as fc, open(a_path, "r", encoding="utf-8-sig") as fa:
+            c_reader = list(csv.DictReader(fc))
+            a_reader = list(csv.DictReader(fa))
+
+            if len(c_reader) != len(a_reader):
+                issues.append(f"Row count mismatch: model_comparison has {len(c_reader)} rows, automated_annotations has {len(a_reader)} rows")
+
+            for idx, (c_row, a_row) in enumerate(zip(c_reader, a_reader)):
+                c_rec = c_row.get("recording_id", "")
+                a_rec = a_row.get("recording_id", "")
+                if c_rec != a_rec:
+                    issues.append(f"Row {idx}: recording_id mismatch ({c_rec} vs {a_rec})")
+
+                try:
+                    c_s = round(float(c_row.get("overlap_start_sec", 0.0)), 4)
+                    a_s = round(float(a_row.get("interval_start_sec", 0.0)), 4)
+                    if c_s != a_s:
+                        issues.append(f"Row {idx} ({c_rec}): start_sec mismatch ({c_s} vs {a_s})")
+
+                    c_e = round(float(c_row.get("overlap_end_sec", 0.0)), 4)
+                    a_e = round(float(a_row.get("interval_end_sec", 0.0)), 4)
+                    if c_e != a_e:
+                        issues.append(f"Row {idx} ({c_rec}): end_sec mismatch ({c_e} vs {a_e})")
+                except ValueError:
+                    issues.append(f"Row {idx} ({c_rec}): Malformed timestamps")
+
+                c_status = c_row.get("comparison_status", "")
+                a_status = a_row.get("comparison_status", "")
+                if c_status != a_status:
+                    issues.append(f"Row {idx} ({c_rec}): comparison_status mismatch ({c_status} vs {a_status})")
+
+                c_exp = c_row.get("model_exposure", "")
+                a_exp = a_row.get("model_exposure", "")
+                if c_exp != a_exp:
+                    issues.append(f"Row {idx} ({c_rec}): model_exposure mismatch ({c_exp} vs {a_exp})")
+
+                c_scene = c_row.get("acoustic_scene_type", "")
+                a_scene = a_row.get("acoustic_scene_type", "")
+                if c_scene == "pure_bird" and a_scene == "quiet_background":
+                    issues.append(f"Row {idx} ({c_rec}): comparison pure_bird demoted to quiet_background in annotations")
+                elif c_scene != a_scene:
+                    issues.append(f"Row {idx} ({c_rec}): acoustic_scene_type mismatch ({c_scene} vs {a_scene})")
+
+        return {
+            "passed": len(issues) == 0,
+            "comparison_rows": len(c_reader),
+            "annotation_rows": len(a_reader),
             "issue_count": len(issues),
             "sample_issues": issues[:5],
         }

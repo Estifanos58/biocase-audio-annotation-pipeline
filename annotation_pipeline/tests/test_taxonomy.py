@@ -250,6 +250,88 @@ class TestTaxonomy(unittest.TestCase):
             self.assertEqual(mapped_cls, expected_target)
             self.assertTrue(is_target)
 
+    def test_bee_eater_species_map_to_non_target_bird(self):
+        """Regression Test: All Bee-eater species (Meropidae) must map to non_target_bird, NEVER environment_sounds."""
+        from annotation_pipeline.src.birdnet.birdnet_adapter import BirdNetAdapter
+        adapter = BirdNetAdapter()
+
+        bee_eaters = [
+            ("Merops apiaster", "European Bee-eater"),
+            ("Merops persicus", "Blue-cheeked Bee-eater"),
+            ("Merops orientalis", "Green Bee-eater"),
+            ("Merops pusillus", "Little Bee-eater"),
+            ("Merops albicollis", "White-throated Bee-eater"),
+            ("Merops bulocki", "Red-throated Bee-eater"),
+            ("Merops nubicus", "Northern Carmine Bee-eater"),
+            ("Merops nubicoides", "Southern Carmine Bee-eater"),
+            ("Merops hirundineus", "Swallow-tailed Bee-eater"),
+            ("Merops gularis", "Black Bee-eater"),
+            ("Merops boehmi", "Boehm's Bee-eater"),
+            ("Merops revoilii", "Somali Bee-eater"),
+            ("Merops oreobates", "Cinnamon-chested Bee-eater"),
+        ]
+
+        for sci, com in bee_eaters:
+            mapped_cls, is_target = adapter.map_species(sci, com)
+            self.assertEqual(
+                mapped_cls, "non_target_bird",
+                f"Bee-eater '{com}' ({sci}) was mapped to '{mapped_cls}' instead of 'non_target_bird'"
+            )
+            self.assertFalse(is_target)
+            self.assertNotEqual(
+                mapped_cls, "environment_sounds",
+                f"CRITICAL: Bee-eater '{com}' ({sci}) was improperly mapped to 'environment_sounds'!"
+            )
+
+    def test_environmental_sounds_whitelist_and_power_tools(self):
+        """Regression Test: Supported environmental classes map to environment_sounds, NEVER non_target_bird."""
+        from annotation_pipeline.src.birdnet.birdnet_adapter import BirdNetAdapter
+        adapter = BirdNetAdapter()
+
+        env_classes = [
+            ("Power tools", "Power tools"),
+            ("Engine", "Engine"),
+            ("Human vocal", "Human vocal"),
+            ("Human non-vocal", "Human non-vocal"),
+            ("Human whistle", "Human whistle"),
+            ("Dog", "Dog"),
+            ("Fireworks", "Fireworks"),
+            ("Gun", "Gun"),
+            ("Siren", "Siren"),
+        ]
+
+        for sci, com in env_classes:
+            mapped_cls, is_target = adapter.map_species(sci, com)
+            self.assertEqual(
+                mapped_cls, "environment_sounds",
+                f"Environmental sound '{com}' ({sci}) was mapped to '{mapped_cls}' instead of 'environment_sounds'"
+            )
+            self.assertFalse(is_target)
+            self.assertNotEqual(
+                mapped_cls, "non_target_bird",
+                f"Environmental sound '{com}' ({sci}) was improperly mapped to 'non_target_bird'!"
+            )
+
+    def test_unknown_and_unsupported_labels_unassigned(self):
+        """Regression Test: Unknown or unsupported labels must map to empty string, NEVER environment_sounds."""
+        from annotation_pipeline.src.birdnet.birdnet_adapter import BirdNetAdapter
+        adapter = BirdNetAdapter()
+
+        unknown_labels = [
+            ("Alien_Sound", "Alien_Sound"),
+            ("Mechanical_Buzz", "Mechanical_Buzz"),
+            ("Unknown_Noise_123", "Unknown_Noise_123"),
+            ("Synthetic_Tone", "Synthetic_Tone"),
+        ]
+
+        for sci, com in unknown_labels:
+            mapped_cls, is_target = adapter.map_species(sci, com)
+            self.assertEqual(
+                mapped_cls, "",
+                f"Unknown label '{com}' was mapped to '{mapped_cls}' instead of empty string (unassigned)"
+            )
+            self.assertFalse(is_target)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,8 @@ class AnnotationRecord:
     environmental_conditions: str = ""
     bird_activity_detected: bool = False
     environmental_noise_detected: bool = False
+    has_bird_evidence: bool = False
+    has_environmental_evidence: bool = False
 
     def to_dict(self) -> Dict:
         return asdict(self)
@@ -373,7 +375,7 @@ class RuleEngine:
 
         # 8. Single model support
         elif comp.comparison_status == "single_model_support":
-            acoustic_scene = "pure_bird" if has_bird else "quiet_background"
+            acoustic_scene = comp.acoustic_scene_type if comp.acoustic_scene_type not in ("quiet_background", "unknown") else ("pure_bird" if has_bird else "quiet_background")
             is_external = comp.source in ("xeno_canto", "biodcase2026", "non_target_bird")
 
             if is_external:
@@ -391,7 +393,7 @@ class RuleEngine:
                         # Do not blindly promote uncalibrated BirdNET outputs
                         rule_applied = "RULE_SINGLE_MODEL_LOW_CONFIDENCE"
                         assigned_class = ""
-                        bird_detected = True
+                        bird_detected = False
                         unassigned_reason = (
                             f"Single-model BirdNET candidate {b_map} ({comp.birdnet_common_name}, conf={b_conf:.3f}) "
                             f"is below single-model decision threshold ({self.single_target_thresh}); preserved as unconfirmed candidate; "
@@ -410,7 +412,7 @@ class RuleEngine:
                     else:
                         rule_applied = "RULE_SINGLE_MODEL_LOW_CONFIDENCE"
                         assigned_class = ""
-                        bird_detected = True
+                        bird_detected = False
                         unassigned_reason = (
                             f"Single-model BirdNET detection of non-target bird ({comp.birdnet_common_name}, conf={b_conf:.3f}) "
                             f"is below non-target decision threshold ({self.single_nontarget_thresh})"
@@ -466,6 +468,7 @@ class RuleEngine:
                     active_conf = b_conf if b_map else r_score
                     rule_applied = "RULE_SINGLE_MODEL_LOW_CONFIDENCE"
                     assigned_class = ""
+                    bird_detected = False
                     unassigned_reason = (
                         f"Single model ({active_model}) detection below single-model decision threshold ({self.single_target_thresh})"
                     )
@@ -473,16 +476,44 @@ class RuleEngine:
 
         # 9. No detection
         elif comp.comparison_status == "no_detection":
-            acoustic_scene = "quiet_background"
-            bird_detected = False
-            env_detected = False
-            rule_applied = "RULE_NO_DETECTION"
-            assigned_class = ""
-            unassigned_reason = (
-                "Neither model detected a target bird, non-target bird, or recognized positive environmental sound above reporting thresholds; "
-                "uninformative background noise, silence, and auxiliary tokens remain unassigned per methodology."
-            )
-            evidence = f"BirdNET status={comp.birdnet_detection_status}, Rwandan winning={r_win} (score={r_score:.3f})"
+            if comp.acoustic_scene_type == "pure_bird" or comp.has_bird_evidence:
+                acoustic_scene = "pure_bird"
+                bird_detected = False
+                env_detected = has_env
+                rule_applied = "RULE_NO_DETECTION"
+                assigned_class = ""
+                unassigned_reason = (
+                    "Raw bird candidate evidence present below reporting thresholds or unvalidated on external recording; "
+                    "candidate evidence preserved without assignment."
+                )
+                evidence = f"Candidate bird evidence: BirdNET status={comp.birdnet_detection_status} (conf={b_conf:.3f}), Rwandan winning={r_win} (score={r_score:.3f})"
+            elif comp.acoustic_scene_type == "pure_environment" or comp.has_environmental_evidence:
+                acoustic_scene = "pure_environment"
+                bird_detected = False
+                env_detected = True
+                rule_applied = "RULE_NO_DETECTION"
+                assigned_class = ""
+                unassigned_reason = "Recognized environmental sound below reporting threshold; left unassigned."
+                evidence = f"BirdNET environmental={comp.birdnet_common_name} (conf={b_conf:.3f})"
+            elif comp.acoustic_scene_type == "mixed_bird_and_environment":
+                acoustic_scene = "mixed_bird_and_environment"
+                bird_detected = False
+                env_detected = True
+                rule_applied = "RULE_NO_DETECTION"
+                assigned_class = ""
+                unassigned_reason = "Both bird and environmental candidates present below decision thresholds; left unassigned."
+                evidence = f"BirdNET status={comp.birdnet_detection_status} (conf={b_conf:.3f}), Rwandan winning={r_win} (score={r_score:.3f}), Env={env_noise}"
+            else:
+                acoustic_scene = "quiet_background"
+                bird_detected = False
+                env_detected = False
+                rule_applied = "RULE_NO_DETECTION"
+                assigned_class = ""
+                unassigned_reason = (
+                    "Neither model detected a target bird, non-target bird, or recognized positive environmental sound above reporting thresholds; "
+                    "uninformative background noise, silence, and auxiliary tokens remain unassigned per methodology."
+                )
+                evidence = f"BirdNET status={comp.birdnet_detection_status}, Rwandan winning={r_win} (score={r_score:.3f})"
 
         else:
             rule_applied = "RULE_UNHANDLED_STATE"
@@ -518,6 +549,8 @@ class RuleEngine:
             environmental_conditions=env_noise,
             bird_activity_detected=bird_detected,
             environmental_noise_detected=env_detected,
+            has_bird_evidence=comp.has_bird_evidence,
+            has_environmental_evidence=comp.has_environmental_evidence,
         )
 
     def export_annotations_csv(
@@ -555,6 +588,8 @@ class RuleEngine:
             "environmental_conditions",
             "bird_activity_detected",
             "environmental_noise_detected",
+            "has_bird_evidence",
+            "has_environmental_evidence",
         ]
         with open(output_csv_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)

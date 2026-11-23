@@ -268,8 +268,8 @@ class RwandanAdapter:
 
         while start_idx < total_samples:
             start_sec = round(start_idx / self.sample_rate_hz, 4)
-            # Never generate windows starting at or beyond the recording duration
-            if start_sec >= cutoff_duration_sec:
+            # Never generate windows starting at or beyond the recording duration (10ms jitter tolerance)
+            if start_sec >= cutoff_duration_sec - 0.01:
                 break
 
             remaining_samples = total_samples - start_idx

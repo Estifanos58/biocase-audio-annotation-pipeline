@@ -27,6 +27,9 @@ TARGET_CLASSES = [
 @dataclass
 class ExposureMetrics:
     total_intervals: int
+    valid_processed_intervals: int
+    excluded_insufficient_audio: int
+    inference_failures: int
     assigned_intervals: int
     unassigned_intervals: int
     coverage: float
@@ -71,9 +74,25 @@ class PipelineEvaluator:
         # for in_sample / external data, while strictly flagging GT sufficiency.
         gt_evaluation = self._evaluate_concordance(annotations, inv_by_rec, has_segment_gt)
 
+        total_intervals = len(annotations)
+        total_insufficient = sum(
+            1 for a in annotations
+            if a.get("comparison_status") == "insufficient_audio"
+            or a.get("rule_applied") == "RULE_INSUFFICIENT_AUDIO"
+        )
+        total_failures = sum(
+            1 for a in annotations
+            if a.get("comparison_status") == "inference_failed"
+            or a.get("rule_applied") == "RULE_INFERENCE_FAILURE"
+        )
+        total_valid = total_intervals - total_insufficient - total_failures
+
         evaluation_report = {
             "run_dir": self.run_dir,
-            "total_intervals_evaluated": len(annotations),
+            "total_intervals_evaluated": total_intervals,
+            "valid_processed_intervals": total_valid,
+            "excluded_insufficient_audio_intervals": total_insufficient,
+            "inference_failures": total_failures,
             "thresholds_status": "provisional",
             "confidence_interpretation_notice": (
                 "BirdNET confidence is an uncalibrated CNN sigmoid score (pseudo-probability), "
@@ -113,27 +132,37 @@ class PipelineEvaluator:
     @staticmethod
     def _compute_coverage_metrics(annotations: List[Dict]) -> ExposureMetrics:
         total = len(annotations)
-        if total == 0:
-            return ExposureMetrics(
-                total_intervals=0,
-                assigned_intervals=0,
-                unassigned_intervals=0,
-                coverage=0.0,
-                abstention_rate=0.0,
-                class_distribution={},
-                status_distribution={},
-            )
+        insufficient = sum(
+            1 for a in annotations
+            if a.get("comparison_status") == "insufficient_audio"
+            or a.get("rule_applied") == "RULE_INSUFFICIENT_AUDIO"
+        )
+        failures = sum(
+            1 for a in annotations
+            if a.get("comparison_status") == "inference_failed"
+            or a.get("rule_applied") == "RULE_INFERENCE_FAILURE"
+        )
+        valid = total - insufficient - failures
 
-        assigned = sum(1 for a in annotations if bool(a.get("assigned_target_class")))
-        unassigned = total - assigned
-        cov = round(assigned / total, 4)
-        abstention = round(unassigned / total, 4)
+        if valid == 0:
+            assigned = 0
+            unassigned = 0
+            cov = 0.0
+            abstention = 0.0
+        else:
+            assigned = sum(1 for a in annotations if bool(a.get("assigned_target_class")))
+            unassigned = valid - assigned
+            cov = round(assigned / valid, 4)
+            abstention = round(unassigned / valid, 4)
 
         cls_dist = dict(Counter(a.get("assigned_target_class") or "unassigned" for a in annotations))
         status_dist = dict(Counter(a.get("comparison_status") or "unknown" for a in annotations))
 
         return ExposureMetrics(
             total_intervals=total,
+            valid_processed_intervals=valid,
+            excluded_insufficient_audio=insufficient,
+            inference_failures=failures,
             assigned_intervals=assigned,
             unassigned_intervals=unassigned,
             coverage=cov,
@@ -171,6 +200,11 @@ class PipelineEvaluator:
         evaluated_count = 0
 
         for a in annotations:
+            # Exclude insufficient_audio and inference failures from concordance evaluation denominators
+            if a.get("comparison_status") in ("insufficient_audio", "inference_failed"):
+                continue
+            if a.get("rule_applied") in ("RULE_INSUFFICIENT_AUDIO", "RULE_INFERENCE_FAILURE"):
+                continue
             rec_id = a.get("recording_id", "")
             assigned = a.get("assigned_target_class", "") or "unassigned"
 
