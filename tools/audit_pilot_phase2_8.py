@@ -7,11 +7,14 @@ Independently inspects artifacts in a run directory and verifies:
 3. Zero-duration and empty intersection guards in alignment.
 4. Taxonomy integrity (Bee-eaters, environmental whitelist, unassigned handling).
 5. Acoustic scene consistency and candidate evidence preservation.
-6. Evaluator denominator reconciliation:
-   - assigned_valid_intervals <= valid_processed_intervals
-   - unassigned_valid_intervals = valid_processed_intervals - assigned_valid_intervals
-   - target_assignment_coverage = assigned_valid_intervals / valid_processed_intervals
-   - Excluded intervals do not inflate metrics.
+6. Independent recalculation of evaluator metrics directly from automated_annotations.csv:
+   - Unique total intervals.
+   - Valid intervals.
+   - Insufficient-audio intervals.
+   - Inference-failure intervals.
+   - Assigned and unassigned valid intervals.
+   - Assignment coverage and abstention rate.
+   - Verification against evaluation_report.json.
 7. Effective threshold provenance matching RuleEngine.
 """
 
@@ -23,6 +26,15 @@ import os
 import sys
 from typing import Dict, List, Tuple
 
+ALLOWED_TAXONOMY_CLASSES = {
+    "red_billed_quelea",
+    "village_weaver",
+    "common_bulbul",
+    "non_target_bird",
+    "environment_sounds",
+    "",  # unassigned
+}
+
 
 def audit_pilot_run(run_dir: str, expected_commit: str = None) -> Tuple[bool, Dict]:
     run_dir = os.path.abspath(run_dir)
@@ -32,22 +44,31 @@ def audit_pilot_run(run_dir: str, expected_commit: str = None) -> Tuple[bool, Di
         "is_valid": True,
         "checks": {},
         "errors": [],
+        "independently_calculated_metrics": {},
     }
 
     def fail(check_name: str, msg: str):
         results["is_valid"] = False
         results["errors"].append(f"[{check_name}] {msg}")
         if check_name not in results["checks"]:
-            results["checks"][check_name] = {"passed": False, "messages": []}
+            results["checks"][check_name] = {"passed": False, "status": "failed", "messages": []}
         results["checks"][check_name]["passed"] = False
+        results["checks"][check_name]["status"] = "failed"
         results["checks"][check_name]["messages"].append(msg)
         print(f"  FAILED: [{check_name}] {msg}")
 
     def pass_check(check_name: str, msg: str):
         if check_name not in results["checks"]:
-            results["checks"][check_name] = {"passed": True, "messages": []}
+            results["checks"][check_name] = {"passed": True, "status": "passed", "messages": []}
         results["checks"][check_name]["messages"].append(msg)
         print(f"  PASSED: [{check_name}] {msg}")
+
+    def not_exercised(check_name: str, msg: str):
+        if check_name not in results["checks"]:
+            results["checks"][check_name] = {"passed": None, "status": "not_exercised", "messages": []}
+        results["checks"][check_name]["status"] = "not_exercised"
+        results["checks"][check_name]["messages"].append(msg)
+        print(f"  NOT EXERCISED: [{check_name}] {msg}")
 
     # 1. Check artifact existence
     inv_path = os.path.join(run_dir, "inventory", "inventory.csv")
@@ -184,21 +205,25 @@ def audit_pilot_run(run_dir: str, expected_commit: str = None) -> Tuple[bool, Di
     else:
         pass_check("comparison_intervals", "All empty intersections have exact IoU = 0.0.")
 
-    # 6. Check automated annotations and taxonomy
+    # 6. Check automated annotations, taxonomy, and acoustic scene consistency
     with open(a_path, "r", encoding="utf-8-sig") as f:
         a_rows = list(csv.DictReader(f))
 
     bee_eaters_nontarget = 0
     bee_eaters_misclassified = 0
     demoted_scenes = 0
+    invalid_taxonomy_classes = []
 
     for idx, a in enumerate(a_rows):
         common = a.get("birdnet_common_name", "")
-        mapped = a.get("assigned_target_class", "")
+        mapped = a.get("assigned_target_class", "").strip()
         rule = a.get("rule_applied", "")
         b_mapped = a.get("birdnet_mapped_class", "")
         scene = a.get("acoustic_scene_type", "")
         has_bird = a.get("has_bird_evidence", "") == "True"
+
+        if mapped and mapped not in ALLOWED_TAXONOMY_CLASSES:
+            invalid_taxonomy_classes.append(mapped)
 
         if "Bee-eater" in common:
             if b_mapped == "non_target_bird":
@@ -209,18 +234,108 @@ def audit_pilot_run(run_dir: str, expected_commit: str = None) -> Tuple[bool, Di
         if has_bird and scene == "quiet_background":
             demoted_scenes += 1
 
-    if bee_eaters_misclassified > 0:
-        fail("taxonomy_integrity", f"Found {bee_eaters_misclassified} Bee-eater records misclassified!")
+    if invalid_taxonomy_classes:
+        fail("taxonomy_integrity", f"Found invalid taxonomy classes in annotations: {set(invalid_taxonomy_classes)}")
     else:
-        pass_check("taxonomy_integrity", f"All Bee-eaters ({bee_eaters_nontarget}) correctly mapped to non_target_bird.")
+        pass_check("taxonomy_integrity", f"All {len(a_rows)} annotation records adhere to 5-class target taxonomy.")
+
+    if bee_eaters_misclassified > 0:
+        fail("bee_eater_audit", f"Found {bee_eaters_misclassified} Bee-eater records misclassified!")
+    elif bee_eaters_nontarget > 0:
+        pass_check("bee_eater_audit", f"All {bee_eaters_nontarget} Bee-eater records correctly mapped to non_target_bird.")
+    else:
+        not_exercised("bee_eater_audit", "Zero Bee-eater examples present in pilot dataset; check NOT EXERCISED in this run.")
 
     if demoted_scenes > 0:
         fail("scene_consistency", f"Found {demoted_scenes} intervals with bird evidence demoted to quiet_background!")
     else:
         pass_check("scene_consistency", "Zero intervals with candidate bird evidence demoted to quiet_background.")
 
-    # 7. Check evaluator denominator and metric calculations
-    overall = eval_report.get("overall_metrics", {})
+    # 7. Independent metric recalculation directly from automated_annotations.csv
+    intervals: Dict[str, Dict] = {}
+    for a in a_rows:
+        rec_id = a.get("recording_id", "")
+        comp_id = a.get("comparison_id", "").strip()
+        if comp_id:
+            interval_key = comp_id
+        else:
+            try:
+                s_val = float(a.get("interval_start_sec", 0.0))
+                e_val = float(a.get("interval_end_sec", 0.0))
+                interval_key = f"{rec_id}:{s_val:.3f}-{e_val:.3f}"
+            except (ValueError, TypeError):
+                interval_key = f"{rec_id}:{a.get('interval_start_sec')}-{a.get('interval_end_sec')}"
+
+        if interval_key not in intervals:
+            intervals[interval_key] = {
+                "recording_id": rec_id,
+                "interval_key": interval_key,
+                "comparison_status": a.get("comparison_status", ""),
+                "assigned_target_class": a.get("assigned_target_class", "").strip(),
+                "unassigned_reason": a.get("unassigned_reason", "").strip(),
+                "rule_applied": a.get("rule_applied", "").strip(),
+                "model_exposure": a.get("model_exposure", "").strip(),
+            }
+        else:
+            if not intervals[interval_key]["assigned_target_class"] and a.get("assigned_target_class", "").strip():
+                intervals[interval_key]["assigned_target_class"] = a.get("assigned_target_class", "").strip()
+                intervals[interval_key]["rule_applied"] = a.get("rule_applied", "").strip()
+
+    indep_total = len(intervals)
+    indep_insuff = 0
+    indep_failures = 0
+    for info in intervals.values():
+        is_insuff = (
+            info["comparison_status"] == "insufficient_audio"
+            or info["rule_applied"] == "RULE_INSUFFICIENT_AUDIO"
+            or "insufficient usable audio" in info["unassigned_reason"].lower()
+            or info["assigned_target_class"] == "insufficient_audio"
+        )
+        is_fail = (
+            info["comparison_status"] == "inference_failed"
+            or info["rule_applied"] == "RULE_INFERENCE_FAILURE"
+            or "inference_error" in info["unassigned_reason"].lower()
+            or info["assigned_target_class"] == "inference_failed"
+        )
+        if is_insuff:
+            indep_insuff += 1
+        elif is_fail:
+            indep_failures += 1
+
+    indep_valid = indep_total - indep_insuff - indep_failures
+    indep_assigned = sum(
+        1 for info in intervals.values()
+        if not (
+            info["comparison_status"] == "insufficient_audio"
+            or info["rule_applied"] == "RULE_INSUFFICIENT_AUDIO"
+            or "insufficient usable audio" in info["unassigned_reason"].lower()
+            or info["assigned_target_class"] == "insufficient_audio"
+        )
+        and not (
+            info["comparison_status"] == "inference_failed"
+            or info["rule_applied"] == "RULE_INFERENCE_FAILURE"
+            or "inference_error" in info["unassigned_reason"].lower()
+            or info["assigned_target_class"] == "inference_failed"
+        )
+        and bool(info["assigned_target_class"])
+    )
+    indep_unassigned = indep_valid - indep_assigned
+    indep_coverage = round(indep_assigned / indep_valid, 4) if indep_valid > 0 else 0.0
+    indep_abstention = round(indep_unassigned / indep_valid, 4) if indep_valid > 0 else 0.0
+
+    indep_metrics = {
+        "total_intervals": indep_total,
+        "valid_processed_intervals": indep_valid,
+        "excluded_insufficient_audio_intervals": indep_insuff,
+        "inference_failure_intervals": indep_failures,
+        "assigned_valid_intervals": indep_assigned,
+        "unassigned_valid_intervals": indep_unassigned,
+        "target_assignment_coverage": indep_coverage,
+        "abstention_rate": indep_abstention,
+    }
+    results["independently_calculated_metrics"] = indep_metrics
+
+    # Compare independent calculations against evaluation_report.json
     total_eval = eval_report.get("total_intervals_evaluated", 0)
     valid_proc = eval_report.get("valid_processed_intervals", 0)
     excl_insuff = eval_report.get("excluded_insufficient_audio_intervals", 0)
@@ -228,28 +343,37 @@ def audit_pilot_run(run_dir: str, expected_commit: str = None) -> Tuple[bool, Di
     assigned_valid = eval_report.get("assigned_valid_intervals", 0)
     unassigned_valid = eval_report.get("unassigned_valid_intervals", 0)
     cov = eval_report.get("target_assignment_coverage", 0.0)
+    overall = eval_report.get("overall_metrics", {})
+    abst = overall.get("abstention_rate", 0.0)
 
-    # Denominator reconciliation
-    if total_eval != valid_proc + excl_insuff + failures:
-        fail("metric_reconciliation", f"Total intervals ({total_eval}) != valid ({valid_proc}) + insufficient ({excl_insuff}) + failures ({failures})")
-    else:
-        pass_check("metric_reconciliation", f"Total intervals ({total_eval}) reconciles: valid={valid_proc}, insufficient={excl_insuff}, failures={failures}")
+    metric_comparisons = [
+        ("total_intervals", indep_total, total_eval),
+        ("valid_processed_intervals", indep_valid, valid_proc),
+        ("excluded_insufficient_audio_intervals", indep_insuff, excl_insuff),
+        ("inference_failure_intervals", indep_failures, failures),
+        ("assigned_valid_intervals", indep_assigned, assigned_valid),
+        ("unassigned_valid_intervals", indep_unassigned, unassigned_valid),
+        ("target_assignment_coverage", indep_coverage, cov),
+        ("abstention_rate", indep_abstention, abst),
+    ]
 
-    if assigned_valid > valid_proc:
-        fail("metric_reconciliation", f"assigned_valid_intervals ({assigned_valid}) > valid_processed_intervals ({valid_proc})")
-    else:
-        pass_check("metric_reconciliation", f"assigned_valid_intervals ({assigned_valid}) <= valid_processed_intervals ({valid_proc})")
+    mismatches = []
+    for name, indep_val, rep_val in metric_comparisons:
+        if isinstance(indep_val, float):
+            if abs(indep_val - rep_val) > 1e-4:
+                mismatches.append(f"{name}: calculated {indep_val} != reported {rep_val}")
+        else:
+            if indep_val != rep_val:
+                mismatches.append(f"{name}: calculated {indep_val} != reported {rep_val}")
 
-    if assigned_valid + unassigned_valid != valid_proc:
-        fail("metric_reconciliation", f"assigned ({assigned_valid}) + unassigned ({unassigned_valid}) != valid ({valid_proc})")
+    if mismatches:
+        fail("independent_metric_recalculation", f"Independent recalculation detected metric mismatches: {'; '.join(mismatches)}")
     else:
-        pass_check("metric_reconciliation", f"assigned ({assigned_valid}) + unassigned ({unassigned_valid}) == valid ({valid_proc})")
-
-    expected_cov = round(assigned_valid / valid_proc, 4) if valid_proc > 0 else 0.0
-    if abs(cov - expected_cov) > 1e-4:
-        fail("metric_reconciliation", f"Coverage mismatch: reported {cov} vs expected {expected_cov}")
-    else:
-        pass_check("metric_reconciliation", f"target_assignment_coverage ({cov:.4f}) accurately computed on valid population.")
+        pass_check(
+            "independent_metric_recalculation",
+            f"Independently recalculated all 8 evaluation metrics directly from automated_annotations.csv; "
+            f"exact match with evaluation_report.json (valid={indep_valid}, assigned={indep_assigned}, coverage={indep_coverage:.4f})."
+        )
 
     # 8. Check validation report
     with open(val_path, "r", encoding="utf-8") as f:

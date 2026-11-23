@@ -466,6 +466,70 @@ class TestPipelineValidator(unittest.TestCase):
         self.assertFalse(r_check["passed"])
         self.assertTrue(any("valid_audio_fraction out of bounds" in issue for issue in r_check["sample_issues"]))
 
+    def test_malformed_timestamps_handled_gracefully_without_crash(self):
+        """Regression Test: Malformed non-numeric timestamps produce structured validation errors without UnboundLocalError."""
+        # 1. Rwandan malformed timestamp
+        p = os.path.join(self.r_dir, "rwandan_model_predictions.csv")
+        with open(p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "start_sec", "end_sec", "winning_class", "winning_score", "mapped_target_class",
+                "bulbul_score", "other_score", "red_billed_quelea_score", "real_samples", "padding_samples",
+                "actual_duration_sec", "window_real_duration_sec", "valid_audio_fraction", "status"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "start_sec": "corrupt_timestamp", "end_sec": "1.5",
+                "winning_class": "Bulbul", "winning_score": "0.85", "mapped_target_class": "common_bulbul",
+                "bulbul_score": "0.85", "other_score": "0.15", "red_billed_quelea_score": "0.0",
+                "real_samples": "48000", "padding_samples": "0",
+                "actual_duration_sec": "1.5", "window_real_duration_sec": "1.5",
+                "valid_audio_fraction": "1.0", "status": "ok"
+            })
+        validator = PipelineValidator(self.test_dir)
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        r_check = report.details["rwandan_validation"]
+        self.assertFalse(r_check["passed"])
+        self.assertTrue(any("Malformed timestamps" in issue for issue in r_check["sample_issues"]))
+
+        # 2. BirdNET malformed timestamp
+        self._write_valid_rwandan()
+        b_p = os.path.join(self.b_dir, "birdnet_predictions.csv")
+        with open(b_p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=["recording_id", "start_sec", "end_sec", "confidence", "mapped_target_class", "detection_status", "scientific_name"])
+            w.writeheader()
+            w.writerow({"recording_id": "rec_01", "start_sec": "not_a_float", "end_sec": "3.0", "confidence": "0.85", "mapped_target_class": "common_bulbul", "detection_status": "detected", "scientific_name": "Pycnonotus barbatus"})
+
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        b_check = report.details["birdnet_validation"]
+        self.assertFalse(b_check["passed"])
+        self.assertTrue(any("Malformed timestamps" in issue for issue in b_check["sample_issues"]))
+
+        # 3. Annotations malformed timestamp
+        self._write_valid_birdnet()
+        a_p = os.path.join(self.f_dir, "automated_annotations.csv")
+        with open(a_p, "w", newline="", encoding="utf-8") as f:
+            w = csv.DictWriter(f, fieldnames=[
+                "recording_id", "interval_start_sec", "interval_end_sec", "assigned_target_class",
+                "unassigned_reason", "rule_applied", "acoustic_scene_type", "has_bird_evidence",
+                "birdnet_mapped_class", "rwandan_mapped_class", "temporal_overlap_sec", "temporal_iou", "comparison_status"
+            ])
+            w.writeheader()
+            w.writerow({
+                "recording_id": "rec_01", "interval_start_sec": "bad_time", "interval_end_sec": "1.5",
+                "assigned_target_class": "common_bulbul", "unassigned_reason": "",
+                "rule_applied": "RULE_AGREEMENT_TARGET", "acoustic_scene_type": "pure_bird",
+                "has_bird_evidence": "True", "birdnet_mapped_class": "common_bulbul",
+                "rwandan_mapped_class": "common_bulbul", "temporal_overlap_sec": "1.5",
+                "temporal_iou": "0.5", "comparison_status": "agreement"
+            })
+        report = validator.validate_all()
+        self.assertFalse(report.is_valid)
+        a_check = report.details["annotations_validation"]
+        self.assertFalse(a_check["passed"])
+        self.assertTrue(any("Malformed timestamps" in issue for issue in a_check["sample_issues"]))
+
 
 if __name__ == "__main__":
     unittest.main()

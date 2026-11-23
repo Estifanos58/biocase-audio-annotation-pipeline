@@ -115,11 +115,13 @@ class PipelineEvaluator:
         config_path: Optional[str] = None,
         rule_engine: Optional[Any] = None,
         effective_thresholds: Optional[Dict[str, float]] = None,
+        require_rule_engine: bool = False,
     ):
         self.run_dir = run_dir
         self.config_path = config_path
         self.rule_engine = rule_engine
         self.effective_thresholds = effective_thresholds
+        self.require_rule_engine = require_rule_engine
         self.annotations_path = os.path.join(run_dir, "final", "automated_annotations.csv")
         self.inventory_path = os.path.join(run_dir, "inventory", "inventory.csv")
 
@@ -160,7 +162,7 @@ class PipelineEvaluator:
         # Load configuration snapshot and thresholds
         cfg_snapshot = {}
         target_cfg_path = self.config_path
-        if not target_cfg_path or not os.path.exists(target_cfg_path):
+        if not target_cfg_path:
             candidates = [
                 os.path.join(self.run_dir, "config", "pipeline_config.json"),
                 os.path.join(os.getcwd(), "annotation_pipeline", "config", "pipeline_config.json"),
@@ -192,29 +194,36 @@ class PipelineEvaluator:
         run_id = os.path.basename(os.path.normpath(self.run_dir))
 
         # Retrieve authoritative effective thresholds from RuleEngine or provided dictionary
-        threshold_values = {}
+        threshold_values = None
+        threshold_provenance_status = "unavailable"
+
         if self.effective_thresholds:
             threshold_values = dict(self.effective_thresholds)
+            threshold_provenance_status = "provided"
         elif self.rule_engine is not None and hasattr(self.rule_engine, "get_effective_thresholds"):
             threshold_values = self.rule_engine.get_effective_thresholds()
-        else:
+            threshold_provenance_status = "rule_engine_initialized"
+        elif target_cfg_path and os.path.exists(target_cfg_path):
             try:
                 from ..annotation.rule_engine import RuleEngine
                 engine = RuleEngine(config_path=target_cfg_path)
                 threshold_values = engine.get_effective_thresholds()
+                threshold_provenance_status = "rule_engine_from_config"
             except Exception as e:
-                logger.warning("Could not obtain effective thresholds from RuleEngine: %s", e)
-                threshold_values = {
-                    "agreement_target_threshold": 0.40,
-                    "agreement_nontarget_threshold": 0.30,
-                    "strong_agreement_threshold": 0.70,
-                    "single_model_target_threshold": 0.70,
-                    "single_model_nontarget_threshold": 0.60,
-                    "other_ambiguity_threshold": 0.60,
-                    "environment_sound_threshold": 0.40,
-                    "both_models_target_threshold": 0.40,
-                }
-        threshold_values["rwandan_min_usable_audio_sec"] = cfg_snapshot.get("rwandan_model", {}).get("min_usable_audio_sec", 0.50)
+                logger.error("Could not obtain effective thresholds from RuleEngine via config: %s", e)
+                threshold_values = None
+                threshold_provenance_status = "unavailable"
+
+        if threshold_values is not None:
+            threshold_values["rwandan_min_usable_audio_sec"] = cfg_snapshot.get("rwandan_model", {}).get("min_usable_audio_sec", 0.50)
+        else:
+            if self.require_rule_engine:
+                raise RuntimeError("Evaluation error: Effective thresholds could not be obtained from an initialized RuleEngine or valid configuration.")
+            logger.warning("Effective thresholds could not be obtained from RuleEngine. Reporting threshold provenance as unavailable.")
+            threshold_values = {
+                "status": "unavailable",
+                "reason": "effective_thresholds_unavailable_from_rule_engine",
+            }
 
         provenance_dict = {
             "run_identifier": run_id,
@@ -222,6 +231,7 @@ class PipelineEvaluator:
             "git_branch": git_prov["git_branch"],
             "git_working_tree_clean": git_prov["git_working_tree_clean"],
             "dirty_files": git_prov["dirty_files"],
+            "threshold_provenance_status": threshold_provenance_status,
             "threshold_values": threshold_values,
             "configuration_snapshot": cfg_snapshot,
         }
@@ -236,7 +246,8 @@ class PipelineEvaluator:
             "assigned_valid_intervals": overall_metrics.assigned_valid_intervals,
             "unassigned_valid_intervals": overall_metrics.unassigned_valid_intervals,
             "target_assignment_coverage": overall_metrics.target_assignment_coverage,
-            "thresholds_status": "provisional",
+            "thresholds_status": "provisional" if threshold_provenance_status != "unavailable" else "unavailable",
+            "threshold_provenance_status": threshold_provenance_status,
             "confidence_interpretation_notice": (
                 "BirdNET confidence is an uncalibrated CNN sigmoid score (pseudo-probability), "
                 "not a Bayesian posterior probability P(Y=1|X). It is sensitive to SNR, distance, "

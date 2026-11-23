@@ -68,7 +68,7 @@ Biocase_Dataset/
 │   │   │   └── validator.py              # Schema, per-window audio duration, sample consistency & integrity verifier
 │   │   └── reporting/
 │   │       └── report_generator.py       # JSON metrics & Markdown summary report generator
-│   ├── tests/                            # Comprehensive unit test suite (97 tests)
+│   ├── tests/                            # Comprehensive unit test suite (105 tests)
 │   │   ├── test_taxonomy.py              # 19 tests: taxonomy, whitelisting, Bee-eaters, keyword protection
 │   │   ├── test_time_aligner.py          # 9 tests: asymmetric window alignment, zero duration, IoU
 │   │   ├── test_rule_engine.py           # 11 tests: consensus rules R1-R8, mixed scenes, scene preservation
@@ -77,8 +77,9 @@ Biocase_Dataset/
 │   │   ├── test_birdnet_adapter.py       # 6 tests: BirdNET CPU inference, continuous scores, no-detection
 │   │   ├── test_mixed_acoustic_scenes.py # 4 tests: multi-species & mixed biophony/anthropogenic scenes
 │   │   ├── test_source_aware_fusion.py   # 6 tests: exposure-aware consensus rules across source splits
-│   │   ├── test_validator.py             # 16 tests: schema, per-window sample & duration integrity, tail checks, float tolerances
-│   │   ├── test_evaluator.py             # 11 tests: valid-processed denominator, non-inflation, deduplication, threshold provenance
+│   │   ├── test_validator.py             # 17 tests: schema, per-window sample & duration integrity, tail checks, malformed timestamps
+│   │   ├── test_evaluator.py             # 13 tests: valid-processed denominator, non-inflation, deduplication, threshold provenance
+│   │   ├── test_audit_script.py          # 5 tests: independent metric recalculation, Bee-eater status, expected commit
 │   │   └── test_pipeline_integration.py  # 2 tests: end-to-end integration across all pipeline stages
 │   └── runs/                             # Execution runs with full provenance
 │       └── run_pilot_phase2_8/
@@ -252,7 +253,7 @@ The master CLI is located at `annotation_pipeline/scripts/run_pipeline.py`.
 python annotation_pipeline/scripts/run_pipeline.py inspect-model
 ```
 
-### 2. Run Comprehensive Unit Tests (97 Tests)
+### 2. Run Comprehensive Unit Tests (105 Tests)
 ```bash
 python -m unittest discover -s annotation_pipeline/tests -p "test_*.py"
 ```

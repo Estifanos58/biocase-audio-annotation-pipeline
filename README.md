@@ -231,7 +231,8 @@ biocase-audio-annotation-pipeline/
 │   │   └── validation/
 │   │       ├── __init__.py
 │   │       └── validator.py                  # Schema, timestamp, and taxonomy integrity verifier
-│   └── tests/                                # Comprehensive test suite (97 unit & integration tests)
+│   └── tests/                                # Comprehensive test suite (105 unit & integration tests)
+│       ├── test_audit_script.py
 │       ├── test_birdnet_adapter.py
 │       ├── test_edge_impulse_verification.py
 │       ├── test_evaluator.py
@@ -336,7 +337,7 @@ python annotation_pipeline/scripts/run_pipeline.py inspect-model
 
 ### 2. Run Comprehensive Unit & Integration Tests
 
-Executes all 97 automated unit and integration tests:
+Executes all 105 automated unit and integration tests:
 
 ```bash
 python -m unittest discover -s annotation_pipeline/tests -p "test_*.py"
@@ -402,7 +403,7 @@ python annotation_pipeline/scripts/run_pipeline.py all \
 
 ## 9. Test Suite & Verification
 
-The test suite in `annotation_pipeline/tests/` verifies every pipeline component independently across 97 automated tests:
+The test suite in `annotation_pipeline/tests/` verifies every pipeline component independently across 105 automated tests:
 
 | Test Module | Coverage Scope |
 | :--- | :--- |
@@ -414,8 +415,9 @@ The test suite in `annotation_pipeline/tests/` verifies every pipeline component
 | `test_rule_engine.py` (11 tests) | Tests all 8 consensus rules (`R1` through `R8`), agreement criteria, disagreement handling, unassigned rationales, scene classification, and candidate bird evidence preservation. |
 | `test_source_aware_fusion.py` (6 tests) | Verifies provenance-aware consensus rules across distinct source collections and exposure groups. |
 | `test_mixed_acoustic_scenes.py` (4 tests) | Validates multi-species and mixed biophony/anthropogenic acoustic scene resolution, environmental triage, and evidence retention. |
-| `test_validator.py` (16 tests) | Audits all 6 validation checks: schema integrity, target taxonomy, timestamp bounds, per-window sample consistency (`real_samples + padding_samples == 48000`), float tolerances $\le 10^{-4}$, rejecting $< 0.50$s windows marked `ok`, passing $< 0.50$s windows marked `insufficient_audio`, and cross-stage consistency. |
-| `test_evaluator.py` (11 tests) | Tests coverage and abstention rate calculations over `valid_processed_intervals`, denominator exclusion of insufficient-audio and failures, interval deduplication, canonical threshold provenance, and held-out test provenance snapshot (`"not_verifiable_from_run_artifacts"`). |
+| `test_validator.py` (17 tests) | Audits all 6 validation checks: schema integrity, target taxonomy, timestamp bounds, per-window sample consistency (`real_samples + padding_samples == 48000`), float tolerances $\le 10^{-4}$, rejecting $< 0.50$s windows marked `ok`, passing $< 0.50$s windows marked `insufficient_audio`, cross-stage consistency, and graceful malformed timestamp validation. |
+| `test_evaluator.py` (13 tests) | Tests coverage and abstention rate calculations over `valid_processed_intervals`, denominator exclusion of insufficient-audio and failures, interval deduplication, canonical threshold provenance, unavailable threshold reporting without hardcoded fallbacks, and held-out test provenance snapshot (`"not_verifiable_from_run_artifacts"`). |
+| `test_audit_script.py` (5 tests) | Verifies independent pilot audit execution: raw annotation metric recalculation and mismatch detection, Bee-eater status reporting (`not_exercised` vs `passed` vs `failed`), and Git commit SHA validation. |
 | `test_pipeline_integration.py` (2 tests) | End-to-end integration test creating synthetic inventories and verifying complete execution flow to output artifacts. |
 
 ---
@@ -432,6 +434,7 @@ The repository includes complete engineering reports documenting the iterative d
 - [`phase2_5_preproduction_report.md`](phase2_5_preproduction_report.md): Preproduction validation, source-aware model fusion, BirdNET directory batching, and multi-SNR environmental mixture validation.
 - [`phase2_7_code_review_hardening_report.md`](phase2_7_code_review_hardening_report.md): Follow-up code review hardening report detailing Rwandan bounded audio slicing, minimum usable-audio policy, validator window quality checks, BirdNET taxonomy whitelist refactoring, and evaluation provenance.
 - [`phase2_8_evaluation_and_audit_hardening_report.md`](phase2_8_evaluation_and_audit_hardening_report.md): Comprehensive evaluation integrity and audit hardening report documenting valid evaluation population denominator reconciliation, dynamic threshold provenance, strict validator audits, unified 5.0ms duration tolerance, 97-test suite expansion, and independent pilot audit verification.
+- [`phase2_8_1_final_audit_report.md`](phase2_8_1_final_audit_report.md): Final audit corrections report detailing independent evaluator metric recalculation directly from raw annotation records, Bee-eater unexercised status reporting, removal of misleading threshold fallbacks, malformed timestamp validation resilience, and 105-test suite expansion.
 
 ---
 

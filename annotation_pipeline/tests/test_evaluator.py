@@ -402,6 +402,32 @@ class TestPipelineEvaluator(unittest.TestCase):
         self.assertIn("git_branch", prov)
         self.assertIn("git_working_tree_clean", prov)
 
+    def test_evaluator_unavailable_threshold_provenance_when_rule_engine_missing(self):
+        """Verifies evaluator explicitly reports threshold provenance as unavailable without silent hardcoded fallbacks."""
+        # Point to a nonexistent config file so neither config nor default file is used
+        evaluator = PipelineEvaluator(self.test_dir, config_path=os.path.join(self.test_dir, "nonexistent_config.json"))
+        report = evaluator.run_evaluation()
+
+        self.assertEqual(report["threshold_provenance_status"], "unavailable")
+        self.assertEqual(report["thresholds_status"], "unavailable")
+        prov = report["held_out_test_protection"]["provenance"]
+        self.assertEqual(prov["threshold_provenance_status"], "unavailable")
+        self.assertEqual(prov["threshold_values"].get("status"), "unavailable")
+        self.assertEqual(prov["threshold_values"].get("reason"), "effective_thresholds_unavailable_from_rule_engine")
+        # Ensure no silent hardcoded numbers like 0.40 are fabricated
+        self.assertNotIn("agreement_target_threshold", prov["threshold_values"])
+
+    def test_evaluator_raises_error_when_require_rule_engine_is_true(self):
+        """Verifies evaluator raises RuntimeError when require_rule_engine=True and thresholds cannot be obtained."""
+        evaluator = PipelineEvaluator(
+            self.test_dir,
+            config_path=os.path.join(self.test_dir, "nonexistent_config.json"),
+            require_rule_engine=True,
+        )
+        with self.assertRaises(RuntimeError) as ctx:
+            evaluator.run_evaluation()
+        self.assertIn("Effective thresholds could not be obtained", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

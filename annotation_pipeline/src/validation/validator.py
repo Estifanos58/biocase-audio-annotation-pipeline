@@ -191,15 +191,15 @@ class PipelineValidator:
                         issues.append(f"Row {idx} ({rec_id}): Negative timestamp [{s}, {e}]")
                     if e <= s:
                         issues.append(f"Row {idx} ({rec_id}): Zero-duration or inverted interval [{s}, {e}]")
-                except ValueError:
-                    issues.append(f"Row {idx}: Malformed timestamps")
 
-                # Candidate identity key
-                sci = row.get("scientific_name", "").strip()
-                key = (rec_id, round(s, 4), round(e, 4), sci)
-                if key in seen_keys:
-                    issues.append(f"Row {idx} ({rec_id}): Duplicate candidate key {key}")
-                seen_keys.add(key)
+                    # Candidate identity key
+                    sci = row.get("scientific_name", "").strip()
+                    key = (rec_id, round(s, 4), round(e, 4), sci)
+                    if key in seen_keys:
+                        issues.append(f"Row {idx} ({rec_id}): Duplicate candidate key {key}")
+                    seen_keys.add(key)
+                except (ValueError, TypeError):
+                    issues.append(f"Row {idx} ({rec_id}): Malformed timestamps")
 
                 try:
                     conf = float(row.get("confidence", 0.0))
@@ -256,13 +256,13 @@ class PipelineValidator:
                         issues.append(f"Row {idx} ({rec_id}): Negative timestamp [{s}, {e}]")
                     if e <= s:
                         issues.append(f"Row {idx} ({rec_id}): Zero-duration or inverted interval [{s}, {e}]")
-                except ValueError:
-                    issues.append(f"Row {idx}: Malformed timestamps")
 
-                key = (rec_id, round(s, 4), round(e, 4))
-                if key in seen_keys:
-                    issues.append(f"Row {idx} ({rec_id}): Duplicate interval key {key}")
-                seen_keys.add(key)
+                    key = (rec_id, round(s, 4), round(e, 4))
+                    if key in seen_keys:
+                        issues.append(f"Row {idx} ({rec_id}): Duplicate interval key {key}")
+                    seen_keys.add(key)
+                except (ValueError, TypeError):
+                    issues.append(f"Row {idx} ({rec_id}): Malformed timestamps")
 
                 # Duration, fraction, sample counts, and underfilled window validation
                 audit_cols = [
@@ -385,13 +385,13 @@ class PipelineValidator:
                         issues.append(f"Row {idx} ({rec_id}): Negative timestamp [{s}, {e}]")
                     if e <= s:
                         issues.append(f"Row {idx} ({rec_id}): Zero-duration or inverted interval [{s}, {e}]")
-                except ValueError:
-                    issues.append(f"Row {idx}: Malformed timestamps")
 
-                key = (rec_id, round(s, 4), round(e, 4))
-                if key in seen_keys:
-                    issues.append(f"Row {idx} ({rec_id}): Duplicate interval key {key}")
-                seen_keys.add(key)
+                    key = (rec_id, round(s, 4), round(e, 4))
+                    if key in seen_keys:
+                        issues.append(f"Row {idx} ({rec_id}): Duplicate interval key {key}")
+                    seen_keys.add(key)
+                except (ValueError, TypeError):
+                    issues.append(f"Row {idx} ({rec_id}): Malformed timestamps")
 
                 try:
                     overlap_sec = float(row.get("temporal_overlap_sec", 0.0))
@@ -467,13 +467,13 @@ class PipelineValidator:
                         issues.append(f"Row {idx} ({rec_id}): Negative timestamp [{s}, {e}]")
                     if e <= s:
                         issues.append(f"Row {idx} ({rec_id}): Zero-duration or inverted interval [{s}, {e}]")
-                except ValueError:
-                    issues.append(f"Row {idx}: Malformed timestamps")
 
-                key = (rec_id, round(s, 4), round(e, 4))
-                if key in seen_keys:
-                    issues.append(f"Row {idx} ({rec_id}): Duplicate interval key {key}")
-                seen_keys.add(key)
+                    key = (rec_id, round(s, 4), round(e, 4))
+                    if key in seen_keys:
+                        issues.append(f"Row {idx} ({rec_id}): Duplicate interval key {key}")
+                    seen_keys.add(key)
+                except (ValueError, TypeError):
+                    issues.append(f"Row {idx} ({rec_id}): Malformed timestamps")
 
                 cls = row.get("assigned_target_class", "").strip()
                 class_counts[cls or "unassigned"] = class_counts.get(cls or "unassigned", 0) + 1
@@ -552,7 +552,7 @@ class PipelineValidator:
                     a_e = round(float(a_row.get("interval_end_sec", 0.0)), 4)
                     if c_e != a_e:
                         issues.append(f"Row {idx} ({c_rec}): end_sec mismatch ({c_e} vs {a_e})")
-                except ValueError:
+                except (ValueError, TypeError):
                     issues.append(f"Row {idx} ({c_rec}): Malformed timestamps")
 
                 c_status = c_row.get("comparison_status", "")
