@@ -164,7 +164,7 @@ class RuleEngine:
 
         env_noise = comp.environmental_conditions
         has_env = comp.has_environmental_evidence or bool(env_noise)
-        has_bird = comp.has_bird_evidence or bool(bird_candidates) or (r_map in valid_bird_classes)
+        has_bird = comp.has_bird_evidence or bool(bird_candidates)
 
         assigned_class = ""
         unassigned_reason = ""

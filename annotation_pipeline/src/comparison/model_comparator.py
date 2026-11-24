@@ -93,6 +93,18 @@ class ModelComparator:
             or not is_external_dataset
         )
 
+        r_score = r_pred.winning_score if r_pred else 0.0
+        r_map = (
+            r_pred.mapped_target_class
+            if (
+                r_pred is not None
+                and not r_insufficient
+                and not r_failed
+                and r_score >= self.rwandan_threshold
+            )
+            else ""
+        )
+
         if r_insufficient:
             status = "insufficient_audio"
             agreement = False
@@ -115,8 +127,6 @@ class ModelComparator:
 
             # Rwandan metrics
             r_win = r_pred.winning_class if r_pred else "none"
-            r_score = r_pred.winning_score if r_pred else 0.0
-            r_map = r_pred.mapped_target_class if (r_pred and r_score >= self.rwandan_threshold) else ""
 
             # Detect environmental candidates across primary and all candidates
             env_candidates = []
@@ -192,7 +202,7 @@ class ModelComparator:
                 # Source-Aware Domain Rule: On external datasets (Xeno-canto, BioDCASE),
                 # Rwandan closed-set outputs are unvalidated / OOD and MUST NOT veto BirdNET target candidates.
                 # 1. Consensus: If both models independently detect the exact same target class
-                if b_map and r_map and b_map == r_map:
+                if (b_map in valid_bird_classes) and r_map and b_map == r_map:
                     status = "agreement"
                     agreement = True
                 elif r_map and any(c.get("mapped_target_class") == r_map for c in bird_candidates):
@@ -204,7 +214,7 @@ class ModelComparator:
                     agreement = False
                 # 3. BirdNET detects target, Rwandan predicts non-target/Other -> NO VETO!
                 # Treated as single-model support for BirdNET (Rwandan OOD non-target ignored)
-                elif b_map or bird_candidates:
+                elif (b_map in valid_bird_classes) or bird_candidates:
                     if r_win == "Other":
                         status = "bird_vs_mixed_other"
                     else:
@@ -317,7 +327,7 @@ class ModelComparator:
             birdnet_candidates_json=json.dumps(pair.birdnet_candidates or []),
             rwandan_winning_class=r_pred.winning_class if r_pred else "none",
             rwandan_winning_score=r_pred.winning_score if r_pred else 0.0,
-            rwandan_mapped_class=r_pred.mapped_target_class if r_pred else "",
+            rwandan_mapped_class=r_map,
             rwandan_score_bulbul=r_scores_dict["Bulbul"],
             rwandan_score_chubbs_cis=r_scores_dict["Chubbs_cis"],
             rwandan_score_comwaxbill=r_scores_dict["ComWaxbill"],

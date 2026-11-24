@@ -162,6 +162,17 @@ class TestPipelineEvaluator(unittest.TestCase):
         self.assertEqual(prov["threshold_values"]["agreement_target_threshold"], 0.40)
         self.assertEqual(prov["threshold_values"]["both_models_target_threshold"], 0.40)
         self.assertEqual(prov["threshold_values"]["rwandan_min_usable_audio_sec"], 0.50)
+        self.assertEqual(prov["threshold_values"]["rwandan_confidence_threshold"], 0.50)
+        self.assertEqual(prov["threshold_values"]["birdnet_default_confidence_threshold"], 0.25)
+        self.assertEqual(prov["threshold_values"]["birdnet_min_conf"], 0.05)
+
+        snap = prov["configuration_snapshot"]
+        self.assertEqual(snap["rwandan_model"]["confidence_threshold"], 0.50)
+        self.assertEqual(snap["rwandan_model"]["min_usable_audio_sec"], 0.50)
+        self.assertNotIn("target_class_threshold", snap["rwandan_model"])
+        self.assertEqual(snap["birdnet"]["version"], "2.4.0")
+        self.assertEqual(snap["birdnet"]["min_conf"], 0.05)
+        self.assertEqual(snap["birdnet"]["default_confidence_threshold"], 0.25)
 
 
     def test_evaluator_valid_interval_with_target_assignment(self):
@@ -427,6 +438,99 @@ class TestPipelineEvaluator(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             evaluator.run_evaluation()
         self.assertIn("Effective thresholds could not be obtained", str(ctx.exception))
+
+    def test_configuration_snapshot_and_effective_thresholds_from_config(self):
+        """Verifies evaluator snapshots config keys accurately and records effective model thresholds."""
+        custom_cfg = {
+            "rwandan_model": {
+                "confidence_threshold": 0.55,
+                "min_usable_audio_sec": 0.65,
+            },
+            "birdnet": {
+                "version": "2.4.0",
+                "min_conf": 0.08,
+                "default_confidence_threshold": 0.35,
+            },
+            "annotation_rules": {
+                "agreement_target_threshold": 0.42,
+                "agreement_nontarget_threshold": 0.32,
+                "strong_agreement_threshold": 0.72,
+                "single_model_target_threshold": 0.68,
+                "single_model_nontarget_threshold": 0.58,
+                "other_ambiguity_threshold": 0.62,
+                "environment_sound_threshold": 0.38,
+            },
+        }
+        cfg_path = os.path.join(self.test_dir, "custom_pipeline_config.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(custom_cfg, f)
+
+        evaluator = PipelineEvaluator(self.test_dir, config_path=cfg_path)
+        report = evaluator.run_evaluation()
+
+        prov = report["provenance"]
+        snapshot = prov["configuration_snapshot"]
+
+        # 1. Rwandan config snapshot reads confidence_threshold, not target_class_threshold
+        self.assertIn("confidence_threshold", snapshot["rwandan_model"])
+        self.assertEqual(snapshot["rwandan_model"]["confidence_threshold"], 0.55)
+        self.assertEqual(snapshot["rwandan_model"]["min_usable_audio_sec"], 0.65)
+        self.assertNotIn("target_class_threshold", snapshot["rwandan_model"])
+
+        # 4. BirdNET snapshot records version, min_conf, and default_confidence_threshold
+        self.assertEqual(snapshot["birdnet"]["version"], "2.4.0")
+        self.assertEqual(snapshot["birdnet"]["min_conf"], 0.08)
+        self.assertEqual(snapshot["birdnet"]["default_confidence_threshold"], 0.35)
+
+        # 2, 3, 4. Effective model thresholds in threshold_values
+        thresh = prov["threshold_values"]
+        self.assertEqual(thresh["rwandan_confidence_threshold"], 0.55)
+        self.assertEqual(thresh["rwandan_min_usable_audio_sec"], 0.65)
+        self.assertEqual(thresh["birdnet_default_confidence_threshold"], 0.35)
+        self.assertEqual(thresh["birdnet_min_conf"], 0.08)
+
+        # 5. Existing RuleEngine thresholds remain present and unchanged
+        self.assertEqual(thresh["agreement_target_threshold"], 0.42)
+        self.assertEqual(thresh["agreement_nontarget_threshold"], 0.32)
+        self.assertEqual(thresh["strong_agreement_threshold"], 0.72)
+        self.assertEqual(thresh["single_model_target_threshold"], 0.68)
+        self.assertEqual(thresh["single_model_nontarget_threshold"], 0.58)
+        self.assertEqual(thresh["other_ambiguity_threshold"], 0.62)
+        self.assertEqual(thresh["environment_sound_threshold"], 0.38)
+        self.assertEqual(thresh["both_models_target_threshold"], 0.42)
+
+    def test_configuration_snapshot_and_thresholds_missing_keys_handled(self):
+        """Verifies missing config keys are handled consistently with existing error policy (None without crashing)."""
+        sparse_cfg = {
+            "rwandan_model": {},
+            "birdnet": {},
+            "annotation_rules": {},
+        }
+        cfg_path = os.path.join(self.test_dir, "sparse_pipeline_config.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(sparse_cfg, f)
+
+        evaluator = PipelineEvaluator(self.test_dir, config_path=cfg_path)
+        report = evaluator.run_evaluation()
+
+        prov = report["provenance"]
+        snapshot = prov["configuration_snapshot"]
+
+        self.assertIsNone(snapshot["rwandan_model"]["confidence_threshold"])
+        self.assertIsNone(snapshot["rwandan_model"]["min_usable_audio_sec"])
+        self.assertNotIn("target_class_threshold", snapshot["rwandan_model"])
+        self.assertIsNone(snapshot["birdnet"]["version"])
+        self.assertIsNone(snapshot["birdnet"]["min_conf"])
+        self.assertIsNone(snapshot["birdnet"]["default_confidence_threshold"])
+
+        thresh = prov["threshold_values"]
+        self.assertIsNone(thresh["rwandan_confidence_threshold"])
+        self.assertIsNone(thresh["rwandan_min_usable_audio_sec"])
+        self.assertIsNone(thresh["birdnet_default_confidence_threshold"])
+        self.assertIsNone(thresh["birdnet_min_conf"])
+        # RuleEngine defaults apply for rule thresholds
+        self.assertEqual(thresh["agreement_target_threshold"], 0.40)
+        self.assertEqual(thresh["strong_agreement_threshold"], 0.70)
 
 
 if __name__ == "__main__":

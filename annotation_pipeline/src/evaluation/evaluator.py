@@ -180,12 +180,13 @@ class PipelineEvaluator:
                     cfg_snapshot = {
                         "annotation_rules": cfg_data.get("annotation_rules", {}),
                         "birdnet": {
-                            "min_conf": cfg_data.get("birdnet", {}).get("min_conf"),
                             "version": cfg_data.get("birdnet", {}).get("version"),
+                            "min_conf": cfg_data.get("birdnet", {}).get("min_conf"),
+                            "default_confidence_threshold": cfg_data.get("birdnet", {}).get("default_confidence_threshold"),
                         },
                         "rwandan_model": {
+                            "confidence_threshold": cfg_data.get("rwandan_model", {}).get("confidence_threshold"),
                             "min_usable_audio_sec": cfg_data.get("rwandan_model", {}).get("min_usable_audio_sec"),
-                            "target_class_threshold": cfg_data.get("rwandan_model", {}).get("target_class_threshold"),
                         },
                     }
             except Exception as e:
@@ -215,7 +216,19 @@ class PipelineEvaluator:
                 threshold_provenance_status = "unavailable"
 
         if threshold_values is not None:
-            threshold_values["rwandan_min_usable_audio_sec"] = cfg_snapshot.get("rwandan_model", {}).get("min_usable_audio_sec", 0.50)
+            rw_conf = cfg_snapshot.get("rwandan_model", {}).get("confidence_threshold")
+            rw_min_sec = cfg_snapshot.get("rwandan_model", {}).get("min_usable_audio_sec")
+            bn_def_conf = cfg_snapshot.get("birdnet", {}).get("default_confidence_threshold")
+            bn_min_conf = cfg_snapshot.get("birdnet", {}).get("min_conf")
+
+            if "rwandan_confidence_threshold" not in threshold_values:
+                threshold_values["rwandan_confidence_threshold"] = rw_conf
+            if "rwandan_min_usable_audio_sec" not in threshold_values:
+                threshold_values["rwandan_min_usable_audio_sec"] = rw_min_sec
+            if "birdnet_default_confidence_threshold" not in threshold_values:
+                threshold_values["birdnet_default_confidence_threshold"] = bn_def_conf
+            if "birdnet_min_conf" not in threshold_values:
+                threshold_values["birdnet_min_conf"] = bn_min_conf
         else:
             if self.require_rule_engine:
                 raise RuntimeError("Evaluation error: Effective thresholds could not be obtained from an initialized RuleEngine or valid configuration.")
