@@ -92,6 +92,24 @@ class SplitDistributionRow:
         return asdict(self)
 
 
+@dataclass
+class IntervalSplitRow:
+    recording_id: str
+    comparison_id: str
+    interval_start_sec: float
+    interval_end_sec: float
+    assigned_class: str
+    split: str
+    source: str
+    model_exposure: str
+    annotation_origin: str
+    is_machine_generated: bool
+    is_human_verified: bool
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
 class TrainingDatasetAuditor:
     """Audits training_annotations.csv and produces deterministic recording-grouped splits."""
 
@@ -137,15 +155,24 @@ class TrainingDatasetAuditor:
                 )
             held_out_rec_ids.add(rec_id)
 
-        if os.path.exists(summary_path):
-            with open(summary_path, "r", encoding="utf-8") as f:
-                summary_data = json.load(f)
-            expected_total = summary_data.get("counts", {}).get("protected_held_out_total")
-            if expected_total is not None and len(rows) != int(expected_total):
-                raise ValueError(
-                    f"protected_held_out.csv row count ({len(rows)}) does not match "
-                    f"pseudo_label_summary.json protected_held_out_total ({expected_total})"
-                )
+        if not os.path.exists(summary_path):
+            raise FileNotFoundError(f"Required pseudo_label_summary.json missing at {summary_path}")
+        with open(summary_path, "r", encoding="utf-8") as f:
+            summary_data = json.load(f)
+        counts_obj = summary_data.get("counts")
+        if not isinstance(counts_obj, dict) or "protected_held_out_total" not in counts_obj:
+            raise ValueError("pseudo_label_summary.json missing required 'counts.protected_held_out_total'")
+        expected_total = counts_obj["protected_held_out_total"]
+        if isinstance(expected_total, bool) or not isinstance(expected_total, int) or expected_total < 0:
+            raise ValueError(
+                f"pseudo_label_summary.json 'counts.protected_held_out_total' must be a non-negative int, "
+                f"got {expected_total!r}"
+            )
+        if len(rows) != expected_total:
+            raise ValueError(
+                f"protected_held_out.csv row count ({len(rows)}) does not match "
+                f"pseudo_label_summary.json protected_held_out_total ({expected_total})"
+            )
         return rows, held_out_rec_ids
 
     def _assign_multiclass_grouped_splits(
@@ -454,21 +481,52 @@ class TrainingDatasetAuditor:
         split_class_recs: Dict[Tuple[str, str], Set[str]] = defaultdict(set)
         split_class_ivs: Counter = Counter()
         split_total_ivs: Counter = Counter()
+        interval_manifest_rows: List[IntervalSplitRow] = []
+        env_recs_all: Set[str] = set()
+
         for r in train_rows:
             rid = str(r.get("recording_id", "")).strip()
+            cid = str(r.get("comparison_id", "")).strip()
+            start_s = _parse_finite_float(r.get("interval_start_sec"), "interval_start_sec", 0)
+            end_s = _parse_finite_float(r.get("interval_end_sec"), "interval_end_sec", 0)
             cls_name = str(r.get("assigned_class", "")).strip()
+            source = str(r.get("source", "")).strip()
+            exposure = str(r.get("model_exposure", "")).strip()
+            origin = str(r.get("annotation_origin", "")).strip()
+
             # Ensure environment_sounds intervals never enter the 4-class bird splits,
             # even when a recording contains both bird and environment_sounds labels.
             if cls_name == "environment_sounds":
-                sp = "excluded_environment_only"
+                iv_split = "excluded_environment"
+                env_recs_all.add(rid)
             else:
-                sp, _ = rec_split[rid]
-            split_class_recs[(sp, cls_name)].add(rid)
-            split_class_ivs[(sp, cls_name)] += 1
-            split_total_ivs[sp] += 1
+                iv_split, _ = rec_split[rid]
+
+            interval_manifest_rows.append(
+                IntervalSplitRow(
+                    recording_id=rid,
+                    comparison_id=cid,
+                    interval_start_sec=start_s,
+                    interval_end_sec=end_s,
+                    assigned_class=cls_name,
+                    split=iv_split,
+                    source=source,
+                    model_exposure=exposure,
+                    annotation_origin=origin,
+                    is_machine_generated=True,
+                    is_human_verified=False,
+                )
+            )
+            split_class_recs[(iv_split, cls_name)].add(rid)
+            split_class_ivs[(iv_split, cls_name)] += 1
+            split_total_ivs[iv_split] += 1
+
+        interval_manifest_rows.sort(
+            key=lambda x: (x.recording_id, x.interval_start_sec, x.interval_end_sec, x.comparison_id)
+        )
 
         dist_rows: List[SplitDistributionRow] = []
-        for sp in ("train", "val", "test", "excluded_environment_only"):
+        for sp in ("train", "val", "test", "excluded_environment"):
             tot_sp = split_total_ivs.get(sp, 0)
             if tot_sp == 0:
                 continue
@@ -586,19 +644,31 @@ class TrainingDatasetAuditor:
             },
             "split_summary": {
                 sp: {
-                    "recordings": (
-                        len(split_class_recs.get((sp, "environment_sounds"), set()))
-                        if sp == "excluded_environment_only"
-                        else len(split_rec_sets.get(sp, set()))
+                    "recordings": len(split_rec_sets.get(sp, set())),
+                    "intervals": split_total_ivs.get(
+                        "excluded_environment" if sp == "excluded_environment_only" else sp, 0
+                    )
+                    if sp != "excluded_environment_only"
+                    else sum(
+                        1
+                        for x in interval_manifest_rows
+                        if x.recording_id in split_rec_sets.get("excluded_environment_only", set())
                     ),
-                    "intervals": split_total_ivs.get(sp, 0),
                 }
                 for sp in ("train", "val", "test", "excluded_environment_only")
-                if split_total_ivs.get(sp, 0) > 0
+                if split_rec_sets.get(sp)
+            },
+            "environment_exclusion_summary": {
+                "excluded_environment_intervals": split_total_ivs.get("excluded_environment", 0),
+                "recordings_with_environment_intervals": len(env_recs_all),
+                "environment_only_recordings": len(split_rec_sets.get("excluded_environment_only", set())),
+                "mixed_bird_and_environment_recordings": len(
+                    env_recs_all - split_rec_sets.get("excluded_environment_only", set())
+                ),
             },
         }
 
-        self._write_outputs(out_dir, audit, manifest_rows, dist_rows)
+        self._write_outputs(out_dir, audit, manifest_rows, interval_manifest_rows, dist_rows)
         return audit
 
     def _write_csv(self, path: str, rows: List[Any], cls: Any) -> None:
@@ -614,12 +684,14 @@ class TrainingDatasetAuditor:
         out_dir: str,
         audit: Dict[str, Any],
         manifest_rows: List[RecordingSplitRow],
+        interval_manifest_rows: List[IntervalSplitRow],
         dist_rows: List[SplitDistributionRow],
     ) -> None:
         with open(os.path.join(out_dir, "dataset_audit.json"), "w", encoding="utf-8") as f:
             json.dump(audit, f, indent=2)
 
         self._write_csv(os.path.join(out_dir, "recording_split_manifest.csv"), manifest_rows, RecordingSplitRow)
+        self._write_csv(os.path.join(out_dir, "interval_split_manifest.csv"), interval_manifest_rows, IntervalSplitRow)
         self._write_csv(os.path.join(out_dir, "split_distribution.csv"), dist_rows, SplitDistributionRow)
 
         ic = audit["integrity_checks"]
@@ -666,6 +738,16 @@ class TrainingDatasetAuditor:
         ])
         for sp, vals in audit["split_summary"].items():
             lines.append(f"- `{sp}`: {vals['recordings']} recordings, {vals['intervals']} intervals")
+
+        ee = audit["environment_exclusion_summary"]
+        lines.extend([
+            "",
+            "## 5. Environment Sounds Exclusion Summary",
+            "",
+            f"- Excluded `environment_sounds` intervals (`excluded_environment` in `interval_split_manifest.csv`): **{ee['excluded_environment_intervals']}**",
+            f"- Recordings containing `environment_sounds` intervals: **{ee['recordings_with_environment_intervals']}** "
+            f"(environment-only: {ee['environment_only_recordings']}, mixed bird+environment: {ee['mixed_bird_and_environment_recordings']})",
+        ])
 
         with open(os.path.join(out_dir, "dataset_audit_report.md"), "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
