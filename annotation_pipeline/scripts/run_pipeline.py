@@ -40,6 +40,7 @@ from annotation_pipeline.src.validation.validator import PipelineValidator
 from annotation_pipeline.src.reporting.report_generator import ReportGenerator
 from annotation_pipeline.src.evaluation.evaluator import PipelineEvaluator
 from annotation_pipeline.src.pseudo_labeling.pseudo_labeler import PseudoLabeler, PseudoLabelingResult
+from annotation_pipeline.src.pseudo_labeling.dataset_auditor import TrainingDatasetAuditor
 
 logger = logging.getLogger("annotation_pipeline")
 
@@ -719,6 +720,22 @@ class PipelineOrchestrator:
         )
         return result
 
+    def cmd_audit_training(self) -> Dict:
+        """Runs Phase 4 training dataset audit and grouped split design on pseudo-labeling outputs."""
+        logger.info("=== STAGE: TRAINING DATASET AUDIT & SPLIT DESIGN ===")
+        pl_dir = os.path.join(self.final_dir, "pseudo_labeling")
+        auditor = TrainingDatasetAuditor(seed=42)
+        audit = auditor.audit_and_split(pl_dir)
+        ic = audit["integrity_checks"]
+        logger.info(
+            "Audit complete: intervals=%d, recordings=%d, held_out_overlap=%d, split_leakage=%s",
+            ic["total_training_intervals"],
+            ic["unique_training_recordings"],
+            ic["held_out_recording_overlap_count"],
+            ic["split_recording_leakage"],
+        )
+        return audit
+
     def run_pilot(self, count_per_group: int = 2, include_extra_recording_ids: Optional[List[str]] = None) -> Dict:
         """Runs complete pilot pipeline on a diverse subset (14-22 recordings) with process-tree benchmarking."""
         logger.info("=== STARTING PILOT RUN (PHASE 2.6) ===")
@@ -886,6 +903,7 @@ def main():
         "evaluate",
         "report",
         "pseudo-label",
+        "audit-training",
         "pilot",
         "all",
     ], help="Pipeline command to execute")
@@ -930,6 +948,8 @@ def main():
         orchestrator.cmd_report()
     elif args.command == "pseudo-label":
         orchestrator.cmd_pseudo_label()
+    elif args.command == "audit-training":
+        orchestrator.cmd_audit_training()
     elif args.command == "pilot":
         orchestrator.run_pilot(count_per_group=args.count_per_group, include_extra_recording_ids=["rec_a6d569ba1cb8"])
     elif args.command == "all":
