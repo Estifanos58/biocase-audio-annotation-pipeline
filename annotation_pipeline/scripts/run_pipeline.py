@@ -708,12 +708,13 @@ class PipelineOrchestrator:
         result = labeler.run_on_run_dir(self.run_dir)
         c = result.summary["counts"]
         logger.info(
-            "Pseudo-labeling complete: analyzed=%d, silver=%d, candidate=%d, unlabeled=%d, protected_held_out=%d, excluded=%d",
+            "Pseudo-labeling complete: analyzed=%d, silver=%d, candidate=%d, unlabeled=%d, protected_held_out=%d, training_total=%d, excluded=%d",
             c["eligible_unassigned_analyzed"],
             c["silver_training_eligible"],
             c["candidate_non_held_out"],
             c["unlabeled_non_held_out"],
-            c["protected_held_out"],
+            c["protected_held_out_total"],
+            c["training_annotations_total"],
             c["excluded_insufficient_or_failed"],
         )
         return result

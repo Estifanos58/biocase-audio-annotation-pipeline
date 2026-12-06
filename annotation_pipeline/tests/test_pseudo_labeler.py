@@ -15,6 +15,8 @@ def _make_row(**overrides):
         "interval_end_sec": "1.5",
         "assigned_target_class": "",
         "unassigned_reason": "Unassigned",
+        "rule_applied": "",
+        "evidence": "",
         "comparison_status": "matched",
         "model_exposure": "external",
         "source": "xeno_canto",
@@ -55,7 +57,6 @@ class TestPseudoLabeler(unittest.TestCase):
                     "single_model_target_threshold": 0.70,
                     "single_model_nontarget_threshold": 0.60,
                     "environment_sound_threshold": 0.40,
-                    "other_ambiguity_threshold": 0.60,
                 }
             }
         )
@@ -121,7 +122,7 @@ class TestPseudoLabeler(unittest.TestCase):
         dec_mixed = self.labeler.decide_interval(mixed_row)
         self.assertEqual(dec_mixed.label_tier, "candidate")
 
-    def test_in_sample_disagreement_and_other_stay_candidate(self):
+    def test_in_sample_disagreement_other_and_candidate_metadata(self):
         disagree_row = _make_row(
             model_exposure="in_sample",
             source="rwandan_edge_impulse",
@@ -129,10 +130,21 @@ class TestPseudoLabeler(unittest.TestCase):
             birdnet_confidence="0.80",
             rwandan_winning_class="Bulbul",
             rwandan_mapped_class="common_bulbul",
+            rwandan_winning_score="0.91",
         )
         dec_dis = self.labeler.decide_interval(disagree_row)
         self.assertEqual(dec_dis.label_tier, "candidate")
         self.assertFalse(dec_dis.training_eligible)
+
+        cands = json.loads(dec_dis.candidate_classes_json)
+        self.assertEqual(len(cands), 2)
+        by_model = {c["originating_model"]: c for c in cands}
+        self.assertEqual(by_model["birdnet"]["candidate_class"], "red_billed_quelea")
+        self.assertAlmostEqual(by_model["birdnet"]["confidence"], 0.80)
+        self.assertEqual(by_model["birdnet"]["domain_applicability"], "primary_global_avian")
+        self.assertEqual(by_model["rwandan"]["candidate_class"], "common_bulbul")
+        self.assertAlmostEqual(by_model["rwandan"]["confidence"], 0.91)
+        self.assertEqual(by_model["rwandan"]["domain_applicability"], "in_sample_non_independent")
 
         other_row = _make_row(
             model_exposure="in_sample",
@@ -162,20 +174,84 @@ class TestPseudoLabeler(unittest.TestCase):
         dec = self.labeler.decide_interval(row)
         self.assertEqual(dec.label_tier, "candidate")
 
-    def test_run_on_dir_held_out_exclusion_and_idempotency(self):
+    def test_complete_held_out_protection_and_training_manifest_provenance(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             final_dir = os.path.join(tmpdir, "final")
             os.makedirs(final_dir, exist_ok=True)
             ann_path = os.path.join(final_dir, "automated_annotations.csv")
 
             rows = [
-                _make_row(comparison_id="c1", assigned_target_class="common_bulbul"),
-                _make_row(comparison_id="c2", comparison_status="insufficient_audio"),
-                _make_row(comparison_id="c3", comparison_status="inference_failed"),
-                _make_row(comparison_id="c4", model_exposure="held_out_test", birdnet_confidence="0.90"),
-                _make_row(comparison_id="c5", model_exposure="external", birdnet_confidence="0.80"),
+                # External Phase 2 assigned -> included in training_annotations.csv
                 _make_row(
+                    recording_id="rec_ext_1",
+                    comparison_id="c1",
+                    model_exposure="external",
+                    assigned_target_class="common_bulbul",
+                    rule_applied="RULE_SINGLE_MODEL_BIRDNET_STRONG",
+                    evidence="BirdNET strong",
+                ),
+                # In-sample Phase 2 Rwandan-dependent -> EXCLUDED from training_annotations.csv
+                _make_row(
+                    recording_id="rec_ins_1",
+                    comparison_id="c2",
+                    model_exposure="in_sample",
+                    source="rwandan_edge_impulse",
+                    assigned_target_class="common_bulbul",
+                    rule_applied="RULE_AGREEMENT_TARGET",
+                    evidence="Agreement with Rwandan",
+                ),
+                # In-sample Phase 2 Rwandan-only -> EXCLUDED from training_annotations.csv
+                _make_row(
+                    recording_id="rec_ins_2",
+                    comparison_id="c3",
+                    model_exposure="in_sample",
+                    source="rwandan_edge_impulse",
+                    assigned_target_class="village_weaver",
+                    rule_applied="RULE_SINGLE_MODEL_RWANDAN_STRONG",
+                    evidence="Rwandan strong",
+                ),
+                # In-sample Phase 2 independent BirdNET -> INCLUDED in training_annotations.csv
+                _make_row(
+                    recording_id="rec_ins_3",
+                    comparison_id="c4",
+                    model_exposure="in_sample",
+                    source="rwandan_edge_impulse",
+                    assigned_target_class="red_billed_quelea",
+                    rule_applied="RULE_SINGLE_MODEL_BIRDNET_STRONG",
+                    evidence="Independent BirdNET",
+                ),
+                # Held-out Phase 2 ALREADY ASSIGNED -> protected_held_out.csv, EXCLUDED from training
+                _make_row(
+                    recording_id="rec_ho_1",
+                    comparison_id="c5",
+                    model_exposure="held_out_test",
+                    source="rwandan_edge_impulse",
+                    assigned_target_class="common_bulbul",
+                    rule_applied="RULE_AGREEMENT_TARGET",
+                    evidence="Phase 2 held-out",
+                ),
+                # Held-out UNASSIGNED -> protected_held_out.csv, EXCLUDED from training
+                _make_row(
+                    recording_id="rec_ho_2",
                     comparison_id="c6",
+                    model_exposure="held_out_test",
+                    source="rwandan_edge_impulse",
+                    birdnet_confidence="0.90",
+                ),
+                # Excluded insufficient_audio / inference_failed
+                _make_row(recording_id="rec_exc_1", comparison_id="c7", comparison_status="insufficient_audio"),
+                _make_row(recording_id="rec_exc_2", comparison_id="c8", comparison_status="inference_failed"),
+                # External unassigned -> Phase 3 silver -> included in training_annotations.csv
+                _make_row(
+                    recording_id="rec_ext_2",
+                    comparison_id="c9",
+                    model_exposure="external",
+                    birdnet_confidence="0.80",
+                ),
+                # External unassigned -> Phase 3 unlabeled -> excluded from training
+                _make_row(
+                    recording_id="rec_ext_3",
+                    comparison_id="c10",
                     model_exposure="external",
                     birdnet_mapped_class="",
                     has_bird_evidence="False",
@@ -189,23 +265,34 @@ class TestPseudoLabeler(unittest.TestCase):
                 w.writerows(rows)
 
             res1 = self.labeler.run_on_run_dir(tmpdir)
-            self.assertEqual(res1.already_assigned_count, 1)
+            self.assertEqual(res1.already_assigned_count, 5)
             self.assertEqual(len(res1.excluded_rows), 2)
-            self.assertEqual(len(res1.decisions), 3)
-            self.assertEqual(len(res1.silver), 1)
-            self.assertEqual(len(res1.protected_held_out), 1)
-            self.assertFalse(res1.protected_held_out[0].training_eligible)
-            self.assertEqual(len(res1.unlabeled), 1)
+            self.assertEqual(len(res1.decisions), 3)  # c6, c9, c10
+            self.assertEqual(len(res1.silver), 1)  # c9
+            self.assertEqual(len(res1.unlabeled), 1)  # c10
+            self.assertEqual(len(res1.protected_held_out), 2)  # c5 (Phase 2 assigned) + c6 (unassigned)
 
-            silver_csv = os.path.join(final_dir, "pseudo_labeling", "silver_annotations.csv")
-            with open(silver_csv, "r", encoding="utf-8") as f:
-                silver_bytes_1 = f.read()
+            ho_by_cid = {r.comparison_id: r for r in res1.protected_held_out}
+            self.assertEqual(ho_by_cid["c5"].assigned_pseudo_class, "common_bulbul")
+            self.assertEqual(ho_by_cid["c5"].label_tier, "phase2_assigned_protected")
+            self.assertFalse(ho_by_cid["c5"].training_eligible)
+            self.assertFalse(ho_by_cid["c5"].is_pseudo_label)
+            self.assertFalse(ho_by_cid["c6"].training_eligible)
 
-            # Rerun for idempotency
+            # Training manifest: c1 (external P2), c4 (in_sample P2 independent BirdNET), c9 (P3 silver)
+            train_cids = {t.comparison_id for t in res1.training_annotations}
+            self.assertEqual(train_cids, {"c1", "c4", "c9"})
+            train_rec_ids = {t.recording_id for t in res1.training_annotations}
+            self.assertTrue(train_rec_ids.isdisjoint({"rec_ho_1", "rec_ho_2"}))
+
+            # Idempotency check
+            train_csv = os.path.join(final_dir, "pseudo_labeling", "training_annotations.csv")
+            with open(train_csv, "r", encoding="utf-8") as f:
+                bytes_1 = f.read()
             res2 = self.labeler.run_on_run_dir(tmpdir)
-            with open(silver_csv, "r", encoding="utf-8") as f:
-                silver_bytes_2 = f.read()
-            self.assertEqual(silver_bytes_1, silver_bytes_2)
+            with open(train_csv, "r", encoding="utf-8") as f:
+                bytes_2 = f.read()
+            self.assertEqual(bytes_1, bytes_2)
             self.assertEqual(res1.summary["counts"], res2.summary["counts"])
 
 
