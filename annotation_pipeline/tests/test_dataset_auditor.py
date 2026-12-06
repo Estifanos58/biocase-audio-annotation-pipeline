@@ -14,7 +14,19 @@ def _write_csv(path, rows):
         w.writerows(rows)
 
 
-def _train_row(rec_id, cid, start, end, cls_name, source="xeno_canto", exposure="external", origin="phase2_rule_engine"):
+def _train_row(
+    rec_id,
+    cid,
+    start,
+    end,
+    cls_name,
+    source="xeno_canto",
+    exposure="external",
+    origin="phase2_rule_engine",
+    is_machine="True",
+    is_human="False",
+    is_elig="True",
+):
     return {
         "recording_id": rec_id,
         "comparison_id": cid,
@@ -27,10 +39,10 @@ def _train_row(rec_id, cid, start, end, cls_name, source="xeno_canto", exposure=
         "label_provenance": "phase2_external_birdnet_supported",
         "annotation_origin": origin,
         "original_decision_rule": "RULE_SINGLE_MODEL_BIRDNET_STRONG",
-        "training_eligibility": "True",
+        "training_eligibility": is_elig,
         "is_pseudo_label": "False",
-        "is_machine_generated": "True",
-        "is_human_verified": "False",
+        "is_machine_generated": is_machine,
+        "is_human_verified": is_human,
         "birdnet_scientific_name": "",
         "birdnet_common_name": "",
         "birdnet_confidence": "0.80",
@@ -42,58 +54,63 @@ def _train_row(rec_id, cid, start, end, cls_name, source="xeno_canto", exposure=
     }
 
 
+def _valid_ho_rows():
+    return [
+        {"recording_id": "rec_ho_1", "comparison_id": "ho_c1", "model_exposure": "held_out_test"},
+    ]
+
+
 class TestDatasetAuditor(unittest.TestCase):
-    def test_grouped_splits_no_leakage_reproducible_and_consistent(self):
+    def test_nested_temporal_overlaps_counted_accurately(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows = [
+                _train_row("rec_nested", "c1", 0.0, 10.0, "common_bulbul"),
+                _train_row("rec_nested", "c2", 1.0, 2.0, "common_bulbul"),
+                _train_row("rec_nested", "c3", 3.0, 4.0, "common_bulbul"),
+            ]
+            _write_csv(os.path.join(tmpdir, "training_annotations.csv"), rows)
+            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
+
+            audit = TrainingDatasetAuditor(seed=42).audit_and_split(tmpdir)
+            self.assertEqual(audit["integrity_checks"]["temporally_overlapping_interval_pairs"], 2)
+            self.assertEqual(audit["integrity_checks"]["recordings_with_overlapping_intervals"], 1)
+
+    def test_multiclass_grouped_splits_and_proportions(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             rows = []
-            # 10 recordings per bird class (some with multiple intervals and overlaps)
-            for cls_idx, cls_name in enumerate(["red_billed_quelea", "village_weaver", "common_bulbul", "non_target_bird"]):
-                for i in range(10):
-                    rid = f"rec_{cls_idx}_{i:02d}"
-                    rows.append(_train_row(rid, f"c_{cls_idx}_{i}_a", 0.0, 3.0, cls_name))
-                    rows.append(_train_row(rid, f"c_{cls_idx}_{i}_b", 1.5, 4.5, cls_name))
-            # 1 environment_sounds recording -> excluded from 4-class bird split
-            rows.append(_train_row("rec_env_0", "c_env_0", 0.0, 3.0, "environment_sounds"))
-
-            ho_rows = [
-                {"recording_id": "rec_ho_1", "comparison_id": "ho_c1", "model_exposure": "held_out_test"},
-                {"recording_id": "rec_ho_2", "comparison_id": "ho_c2", "model_exposure": "held_out_test"},
-            ]
+            # 20 multi-class recordings + 20 single-class recordings
+            for i in range(20):
+                rid = f"rec_multi_{i:02d}"
+                rows.append(_train_row(rid, f"m_{i}_a", 0.0, 3.0, "red_billed_quelea", source="xeno_canto"))
+                rows.append(_train_row(rid, f"m_{i}_b", 3.0, 6.0, "common_bulbul", source="xeno_canto"))
+            for i in range(10):
+                rows.append(_train_row(f"rec_vw_{i:02d}", f"vw_{i}", 0.0, 3.0, "village_weaver", source="xeno_canto"))
+                rows.append(_train_row(f"rec_nt_{i:02d}", f"nt_{i}", 0.0, 3.0, "non_target_bird", source="non_target_bird"))
+            rows.append(_train_row("rec_env_0", "env_0", 0.0, 3.0, "environment_sounds", source="biodcase2026"))
 
             _write_csv(os.path.join(tmpdir, "training_annotations.csv"), rows)
-            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), ho_rows)
+            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
 
             auditor = TrainingDatasetAuditor(seed=42)
-            audit1 = auditor.audit_and_split(tmpdir)
+            audit = auditor.audit_and_split(tmpdir)
 
-            self.assertEqual(audit1["integrity_checks"]["total_training_intervals"], 81)
-            self.assertEqual(audit1["integrity_checks"]["unique_training_recordings"], 41)
-            self.assertEqual(audit1["integrity_checks"]["non_machine_generated_rows"], 0)
-            self.assertEqual(audit1["integrity_checks"]["human_verified_rows"], 0)
-            self.assertEqual(audit1["integrity_checks"]["held_out_recording_overlap_count"], 0)
-            self.assertFalse(audit1["integrity_checks"]["split_recording_leakage"])
-            self.assertEqual(audit1["integrity_checks"]["temporally_overlapping_interval_pairs"], 40)
+            # 40 bird recordings -> target 70/15/15 = 28 / 6 / 6
+            self.assertEqual(audit["split_summary"]["train"]["recordings"], 28)
+            self.assertEqual(audit["split_summary"]["val"]["recordings"], 6)
+            self.assertEqual(audit["split_summary"]["test"]["recordings"], 6)
+            self.assertEqual(audit["split_summary"]["excluded_environment_only"]["recordings"], 1)
+            self.assertFalse(audit["integrity_checks"]["split_recording_leakage"])
 
-            # Check split manifest has zero overlap across train/val/test
+            # Verify every multi-class recording keeps all intervals in one partition
             with open(os.path.join(tmpdir, "recording_split_manifest.csv"), "r", encoding="utf-8") as f:
                 manifest = list(csv.DictReader(f))
-            by_split = {}
+            self.assertEqual(len(manifest), 41)
             for m in manifest:
-                by_split.setdefault(m["split"], set()).add(m["recording_id"])
-            self.assertTrue(by_split["train"].isdisjoint(by_split["val"]))
-            self.assertTrue(by_split["train"].isdisjoint(by_split["test"]))
-            self.assertTrue(by_split["val"].isdisjoint(by_split["test"]))
-            self.assertEqual(by_split["excluded_environment_only"], {"rec_env_0"})
+                if m["recording_id"].startswith("rec_multi_"):
+                    self.assertEqual(m["classes_present"], "common_bulbul;red_billed_quelea")
+                    self.assertEqual(int(m["interval_count"]), 2)
 
-            # Check split_distribution.csv class totals match intervals_by_class
-            with open(os.path.join(tmpdir, "split_distribution.csv"), "r", encoding="utf-8") as f:
-                dist = list(csv.DictReader(f))
-            class_totals = {}
-            for d in dist:
-                class_totals[d["assigned_class"]] = class_totals.get(d["assigned_class"], 0) + int(d["interval_count"])
-            self.assertEqual(class_totals, audit1["intervals_by_class"])
-
-            # Reproducibility check
+            # Reproducibility
             with open(os.path.join(tmpdir, "recording_split_manifest.csv"), "r", encoding="utf-8") as f:
                 m1 = f.read()
             auditor.audit_and_split(tmpdir)
@@ -101,16 +118,72 @@ class TestDatasetAuditor(unittest.TestCase):
                 m2 = f.read()
             self.assertEqual(m1, m2)
 
-    def test_held_out_leakage_raises(self):
+    def test_missing_protected_held_out_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmpdir:
-            rows = [_train_row("rec_ho_leak", "c1", 0.0, 3.0, "common_bulbul")]
-            ho_rows = [{"recording_id": "rec_ho_leak", "comparison_id": "ho_1", "model_exposure": "held_out_test"}]
-            _write_csv(os.path.join(tmpdir, "training_annotations.csv"), rows)
-            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), ho_rows)
+            _write_csv(
+                os.path.join(tmpdir, "training_annotations.csv"),
+                [_train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul")],
+            )
+            with self.assertRaises(FileNotFoundError):
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
 
-            auditor = TrainingDatasetAuditor(seed=42)
+    def test_invalid_rows_and_timestamps_rejected(self):
+        bad_cases = [
+            _train_row("", "c1", 0.0, 3.0, "common_bulbul"),  # blank recording_id
+            _train_row("rec_1", "c1", "NaN", 3.0, "common_bulbul"),  # non-finite start
+            _train_row("rec_1", "c1", 3.0, 3.0, "common_bulbul"),  # end == start
+            _train_row("rec_1", "c1", 4.0, 3.0, "common_bulbul"),  # end < start
+            _train_row("rec_1", "c1", 0.0, 3.0, "unknown_species"),  # unknown class
+            _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul", is_machine="False"),
+            _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul", is_human="True"),
+            _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul", is_elig="False"),
+        ]
+        for bad_row in bad_cases:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                _write_csv(os.path.join(tmpdir, "training_annotations.csv"), [bad_row])
+                _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
+                with self.assertRaises(ValueError):
+                    TrainingDatasetAuditor().audit_and_split(tmpdir)
+
+    def test_conflicting_labels_same_interval_rejected(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows = [
+                _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul"),
+                _train_row("rec_1", "c2", 0.0, 3.0, "village_weaver"),
+            ]
+            _write_csv(os.path.join(tmpdir, "training_annotations.csv"), rows)
+            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
             with self.assertRaises(ValueError):
-                auditor.audit_and_split(tmpdir)
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
+
+    def test_inconsistent_recording_metadata_rejected(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows = [
+                _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul", source="xeno_canto"),
+                _train_row("rec_1", "c2", 3.0, 6.0, "common_bulbul", source="biodcase2026"),
+            ]
+            _write_csv(os.path.join(tmpdir, "training_annotations.csv"), rows)
+            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
+            with self.assertRaises(ValueError):
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows = [
+                _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul", exposure="external"),
+                _train_row("rec_1", "c2", 3.0, 6.0, "common_bulbul", exposure="in_sample"),
+            ]
+            _write_csv(os.path.join(tmpdir, "training_annotations.csv"), rows)
+            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
+            with self.assertRaises(ValueError):
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
+
+    def test_held_out_leakage_rejected(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows = [_train_row("rec_ho_1", "c1", 0.0, 3.0, "common_bulbul")]
+            _write_csv(os.path.join(tmpdir, "training_annotations.csv"), rows)
+            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
+            with self.assertRaises(ValueError):
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
 
 
 if __name__ == "__main__":

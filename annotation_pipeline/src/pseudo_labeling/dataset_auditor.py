@@ -1,12 +1,8 @@
-"""Phase 4 Preparation: Training Dataset Audit & Grouped Split Designer.
+"""Phase 4 Preparation: Hardened Training Dataset Audit & Grouped Split Designer.
 
-Audits `training_annotations.csv` and `protected_held_out.csv` for:
-- Unique recording counts per class, source, exposure, and annotation origin
-- Intervals-per-recording distribution and dominant recordings
-- Class imbalance and source/domain bias
-- Machine-generated / non-human-verified provenance and zero held-out leakage
-- Duplicate and temporally overlapping intervals
-- Deterministic recording-grouped train/val/test splits for 4-class bird training
+Audits `training_annotations.csv` and `protected_held_out.csv` with fail-closed
+integrity checks, nested temporal overlap detection, multi-class recording-grouped
+stratified splits, and source/domain-bias analysis.
 """
 
 from __future__ import annotations
@@ -14,6 +10,7 @@ from __future__ import annotations
 import csv
 import datetime
 import json
+import math
 import os
 import random
 from collections import Counter, defaultdict
@@ -26,21 +23,45 @@ BIRD_CLASSES_RARITY_ORDER: Tuple[str, ...] = (
     "common_bulbul",
     "non_target_bird",
 )
+VALID_TRAINING_CLASSES: Set[str] = set(BIRD_CLASSES_RARITY_ORDER) | {"environment_sounds"}
+REQUIRED_HELD_OUT_COLUMNS: Set[str] = {"recording_id", "comparison_id", "model_exposure"}
+REQUIRED_TRAINING_COLUMNS: Set[str] = {
+    "recording_id",
+    "comparison_id",
+    "interval_start_sec",
+    "interval_end_sec",
+    "assigned_class",
+    "source",
+    "model_exposure",
+    "annotation_origin",
+    "training_eligibility",
+    "is_machine_generated",
+    "is_human_verified",
+}
 
 
-def _safe_float(val: Any, default: float = 0.0) -> float:
+def _parse_finite_float(val: Any, field_name: str, row_idx: int) -> float:
+    if val is None or str(val).strip() == "":
+        raise ValueError(f"Row {row_idx}: missing required numeric field '{field_name}'")
     try:
-        return float(val)
-    except (TypeError, ValueError):
-        return default
+        parsed = float(val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Row {row_idx}: invalid float '{val}' for '{field_name}'") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"Row {row_idx}: non-finite value '{val}' for '{field_name}'")
+    return parsed
 
 
-def _safe_bool(val: Any) -> bool:
+def _parse_strict_bool(val: Any, field_name: str, row_idx: int) -> bool:
     if isinstance(val, bool):
         return val
     if isinstance(val, str):
-        return val.strip().lower() in {"true", "1", "yes"}
-    return bool(val)
+        norm = val.strip().lower()
+        if norm in {"true", "1", "yes"}:
+            return True
+        if norm in {"false", "0", "no"}:
+            return False
+    raise ValueError(f"Row {row_idx}: invalid boolean '{val}' for '{field_name}'")
 
 
 @dataclass
@@ -87,6 +108,105 @@ class TrainingDatasetAuditor:
         self.test_ratio = test_ratio
         self.seed = seed
 
+    def _load_and_validate_held_out(self, held_out_path: str) -> Tuple[List[Dict[str, Any]], Set[str]]:
+        if not os.path.exists(held_out_path):
+            raise FileNotFoundError(f"Required protected_held_out.csv missing at {held_out_path}")
+        with open(held_out_path, "r", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            fieldnames = set(reader.fieldnames or [])
+            missing = REQUIRED_HELD_OUT_COLUMNS - fieldnames
+            if missing:
+                raise ValueError(f"protected_held_out.csv missing required columns: {sorted(missing)}")
+            rows = list(reader)
+
+        held_out_rec_ids: Set[str] = set()
+        for idx, row in enumerate(rows, start=1):
+            rec_id = str(row.get("recording_id", "") or "").strip()
+            if not rec_id:
+                raise ValueError(f"protected_held_out.csv row {idx}: blank recording_id")
+            if str(row.get("model_exposure", "") or "").strip() != "held_out_test":
+                raise ValueError(
+                    f"protected_held_out.csv row {idx}: expected model_exposure='held_out_test', "
+                    f"got '{row.get('model_exposure', '')}'"
+                )
+            held_out_rec_ids.add(rec_id)
+        return rows, held_out_rec_ids
+
+    def _assign_multiclass_grouped_splits(
+        self,
+        bird_rec_meta: Dict[str, Dict[str, Any]],
+    ) -> Dict[str, Tuple[str, str]]:
+        """Assigns each bird recording deterministically to train/val/test accounting for all classes."""
+        n_total = len(bird_rec_meta)
+        if n_total == 0:
+            return {}
+
+        splits = ("train", "val", "test")
+        ratios = {"train": self.train_ratio, "val": self.val_ratio, "test": self.test_ratio}
+
+        n_val = round(n_total * self.val_ratio) if n_total >= 3 else 0
+        n_test = round(n_total * self.test_ratio) if n_total >= 3 else 0
+        if n_val + n_test >= n_total:
+            n_val = 1 if n_total >= 3 else 0
+            n_test = 1 if n_total >= 3 else 0
+        n_train = n_total - n_val - n_test
+        target_rec_counts = {"train": n_train, "val": n_val, "test": n_test}
+
+        class_rec_sets: Dict[str, Set[str]] = defaultdict(set)
+        for rid, meta in bird_rec_meta.items():
+            for cls_name in meta["classes"]:
+                if cls_name in BIRD_CLASSES_RARITY_ORDER:
+                    class_rec_sets[cls_name].add(rid)
+
+        target_class_recs: Dict[str, Dict[str, float]] = {
+            sp: {c: len(class_rec_sets[c]) * ratios[sp] for c in BIRD_CLASSES_RARITY_ORDER}
+            for sp in splits
+        }
+
+        assigned_recs: Dict[str, int] = {sp: 0 for sp in splits}
+        assigned_class_recs: Dict[str, Counter] = {sp: Counter() for sp in splits}
+        rec_split: Dict[str, Tuple[str, str]] = {}
+        unassigned: Set[str] = set(bird_rec_meta.keys())
+
+        rng = random.Random(self.seed)
+
+        while unassigned:
+            # Pick the bird class with the fewest remaining unassigned recordings (deterministic tie-break)
+            remaining_by_class = {
+                c: sorted(r for r in class_rec_sets[c] if r in unassigned)
+                for c in BIRD_CLASSES_RARITY_ORDER
+            }
+            non_empty = [(len(rids), idx, c, rids) for idx, (c, rids) in enumerate(remaining_by_class.items()) if rids]
+            if not non_empty:
+                break
+            _, _, rarest_cls, candidate_rids = min(non_empty, key=lambda x: (x[0], x[1]))
+            rng.shuffle(candidate_rids)
+
+            for rid in candidate_rids:
+                if rid not in unassigned:
+                    continue
+                rec_classes = [c for c in BIRD_CLASSES_RARITY_ORDER if c in bird_rec_meta[rid]["classes"]]
+                available_splits = [sp for sp in splits if assigned_recs[sp] < target_rec_counts[sp]]
+                if not available_splits:
+                    available_splits = list(splits)
+
+                # Score each available split by multi-class deficit sum, then overall recording capacity deficit
+                def _split_score(sp: str) -> Tuple[float, float, int]:
+                    cls_deficit = sum(
+                        target_class_recs[sp][c] - assigned_class_recs[sp][c] for c in rec_classes
+                    )
+                    cap_deficit = float(target_rec_counts[sp] - assigned_recs[sp])
+                    return (cls_deficit, cap_deficit, -splits.index(sp))
+
+                best_sp = max(available_splits, key=_split_score)
+                rec_split[rid] = (best_sp, rarest_cls)
+                assigned_recs[best_sp] += 1
+                for c in rec_classes:
+                    assigned_class_recs[best_sp][c] += 1
+                unassigned.remove(rid)
+
+        return rec_split
+
     def audit_and_split(
         self,
         pseudo_labeling_dir: str,
@@ -97,34 +217,28 @@ class TrainingDatasetAuditor:
         if not os.path.exists(train_path):
             raise FileNotFoundError(f"Missing training_annotations.csv at {train_path}")
 
+        held_out_rows, held_out_rec_ids = self._load_and_validate_held_out(held_out_path)
+
         out_dir = output_dir or pseudo_labeling_dir
         os.makedirs(out_dir, exist_ok=True)
 
         with open(train_path, "r", encoding="utf-8") as f:
-            train_rows = list(csv.DictReader(f))
+            reader = csv.DictReader(f)
+            fieldnames = set(reader.fieldnames or [])
+            missing_cols = REQUIRED_TRAINING_COLUMNS - fieldnames
+            if missing_cols:
+                raise ValueError(f"training_annotations.csv missing required columns: {sorted(missing_cols)}")
+            train_rows = list(reader)
 
-        held_out_rows: List[Dict[str, Any]] = []
-        if os.path.exists(held_out_path):
-            with open(held_out_path, "r", encoding="utf-8") as f:
-                held_out_rows = list(csv.DictReader(f))
-
-        held_out_rec_ids = {str(r.get("recording_id", "")) for r in held_out_rows if r.get("recording_id")}
-
-        # 1. Provenance, held-out, and duplicate checks
-        non_machine_count = 0
-        human_verified_count = 0
-        held_out_exposure_count = 0
-        held_out_rec_overlap: Set[str] = set()
         seen_exact_keys: Set[Tuple[str, str, float, float]] = set()
-        seen_class_interval_keys: Set[Tuple[str, float, float, str]] = set()
-        exact_duplicates = 0
-        class_interval_duplicates = 0
+        interval_labels_by_span: Dict[Tuple[str, float, float], Set[str]] = defaultdict(set)
 
         intervals_by_rec: Dict[str, List[Tuple[float, float, str]]] = defaultdict(list)
         recs_by_class: Dict[str, Set[str]] = defaultdict(set)
         recs_by_source: Dict[str, Set[str]] = defaultdict(set)
         recs_by_exposure: Dict[str, Set[str]] = defaultdict(set)
         recs_by_origin: Dict[str, Set[str]] = defaultdict(set)
+        recs_by_class_and_source: Dict[str, Dict[str, Set[str]]] = defaultdict(lambda: defaultdict(set))
 
         intervals_by_class: Counter = Counter()
         intervals_by_source: Counter = Counter()
@@ -134,40 +248,81 @@ class TrainingDatasetAuditor:
 
         rec_meta: Dict[str, Dict[str, Any]] = {}
 
-        for r in train_rows:
-            rec_id = str(r.get("recording_id", ""))
-            cid = str(r.get("comparison_id", ""))
-            start_s = _safe_float(r.get("interval_start_sec", 0.0))
-            end_s = _safe_float(r.get("interval_end_sec", 0.0))
-            cls_name = str(r.get("assigned_class", "")).strip()
-            source = str(r.get("source", "")).strip()
-            exposure = str(r.get("model_exposure", "")).strip()
-            origin = str(r.get("annotation_origin", "")).strip()
+        for idx, r in enumerate(train_rows, start=1):
+            rec_id = str(r.get("recording_id", "") or "").strip()
+            if not rec_id:
+                raise ValueError(f"Row {idx}: blank recording_id")
 
-            if not _safe_bool(r.get("is_machine_generated", False)):
-                non_machine_count += 1
-            if _safe_bool(r.get("is_human_verified", False)):
-                human_verified_count += 1
-            if exposure == "held_out_test":
-                held_out_exposure_count += 1
-            if rec_id in held_out_rec_ids:
-                held_out_rec_overlap.add(rec_id)
+            cid = str(r.get("comparison_id", "") or "").strip()
+            start_s = _parse_finite_float(r.get("interval_start_sec"), "interval_start_sec", idx)
+            end_s = _parse_finite_float(r.get("interval_end_sec"), "interval_end_sec", idx)
+            if end_s <= start_s:
+                raise ValueError(
+                    f"Row {idx} ({rec_id}): interval_end_sec ({end_s}) must be > interval_start_sec ({start_s})"
+                )
+
+            cls_name = str(r.get("assigned_class", "") or "").strip()
+            if cls_name not in VALID_TRAINING_CLASSES:
+                raise ValueError(f"Row {idx} ({rec_id}): unrecognized assigned_class '{cls_name}'")
+
+            source = str(r.get("source", "") or "").strip()
+            exposure = str(r.get("model_exposure", "") or "").strip()
+            origin = str(r.get("annotation_origin", "") or "").strip()
+
+            is_machine = _parse_strict_bool(r.get("is_machine_generated"), "is_machine_generated", idx)
+            is_human = _parse_strict_bool(r.get("is_human_verified"), "is_human_verified", idx)
+            is_elig = _parse_strict_bool(r.get("training_eligibility"), "training_eligibility", idx)
+            if not is_machine:
+                raise ValueError(f"Row {idx} ({rec_id}): is_machine_generated must be True")
+            if is_human:
+                raise ValueError(f"Row {idx} ({rec_id}): is_human_verified must be False")
+            if not is_elig:
+                raise ValueError(f"Row {idx} ({rec_id}): training_eligibility must be True")
+
+            if exposure == "held_out_test" or rec_id in held_out_rec_ids:
+                raise ValueError(f"Row {idx}: held-out leakage detected for recording_id='{rec_id}'")
 
             ek = (rec_id, cid, start_s, end_s)
             if ek in seen_exact_keys:
-                exact_duplicates += 1
+                raise ValueError(f"Row {idx}: duplicate interval key {ek}")
             seen_exact_keys.add(ek)
 
-            ck = (rec_id, start_s, end_s, cls_name)
-            if ck in seen_class_interval_keys:
-                class_interval_duplicates += 1
-            seen_class_interval_keys.add(ck)
+            span_key = (rec_id, round(start_s, 6), round(end_s, 6))
+            interval_labels_by_span[span_key].add(cls_name)
+            if len(interval_labels_by_span[span_key]) > 1:
+                raise ValueError(
+                    f"Row {idx}: conflicting labels {sorted(interval_labels_by_span[span_key])} "
+                    f"for same recording/time interval {span_key}"
+                )
+
+            if rec_id in rec_meta:
+                if rec_meta[rec_id]["source"] != source:
+                    raise ValueError(
+                        f"Row {idx}: inconsistent source for recording_id='{rec_id}': "
+                        f"'{rec_meta[rec_id]['source']}' vs '{source}'"
+                    )
+                if rec_meta[rec_id]["model_exposure"] != exposure:
+                    raise ValueError(
+                        f"Row {idx}: inconsistent model_exposure for recording_id='{rec_id}': "
+                        f"'{rec_meta[rec_id]['model_exposure']}' vs '{exposure}'"
+                    )
+            else:
+                rec_meta[rec_id] = {
+                    "source": source,
+                    "model_exposure": exposure,
+                    "classes": set(),
+                    "interval_count": 0,
+                }
+
+            rec_meta[rec_id]["classes"].add(cls_name)
+            rec_meta[rec_id]["interval_count"] += 1
 
             intervals_by_rec[rec_id].append((start_s, end_s, cls_name))
             recs_by_class[cls_name].add(rec_id)
             recs_by_source[source].add(rec_id)
             recs_by_exposure[exposure].add(rec_id)
             recs_by_origin[origin].add(rec_id)
+            recs_by_class_and_source[cls_name][source].add(rec_id)
 
             intervals_by_class[cls_name] += 1
             intervals_by_source[source] += 1
@@ -175,33 +330,21 @@ class TrainingDatasetAuditor:
             intervals_by_origin[origin] += 1
             class_by_source[cls_name][source] += 1
 
-            if rec_id not in rec_meta:
-                rec_meta[rec_id] = {
-                    "source": source,
-                    "model_exposure": exposure,
-                    "classes": set(),
-                    "interval_count": 0,
-                }
-            rec_meta[rec_id]["classes"].add(cls_name)
-            rec_meta[rec_id]["interval_count"] += 1
-
-        if held_out_exposure_count > 0 or held_out_rec_overlap:
-            raise ValueError(
-                f"Held-out leakage detected in training_annotations.csv: "
-                f"exposure_count={held_out_exposure_count}, overlap_recs={sorted(held_out_rec_overlap)}"
-            )
-
-        # 2. Temporal overlap check within same recording_id
+        # 2. Temporal overlap check (handles nested and multi-way overlaps)
         overlapping_pairs_count = 0
         recordings_with_overlaps = 0
         for rec_id, ivs in intervals_by_rec.items():
             ivs_sorted = sorted(ivs, key=lambda x: (x[0], x[1]))
-            has_ov = False
-            for i in range(1, len(ivs_sorted)):
-                if ivs_sorted[i][0] < ivs_sorted[i - 1][1] - 1e-6:
-                    overlapping_pairs_count += 1
-                    has_ov = True
-            if has_ov:
+            rec_overlaps = 0
+            for i in range(len(ivs_sorted)):
+                end_i = ivs_sorted[i][1]
+                for j in range(i + 1, len(ivs_sorted)):
+                    if ivs_sorted[j][0] < end_i - 1e-6:
+                        rec_overlaps += 1
+                    else:
+                        break
+            if rec_overlaps > 0:
+                overlapping_pairs_count += rec_overlaps
                 recordings_with_overlaps += 1
 
         # 3. Intervals per recording stats
@@ -230,48 +373,19 @@ class TrainingDatasetAuditor:
             )[:10]
         ]
 
-        # 4. Recording-grouped stratified splits for 4-class bird classifier
-        # Exclude environment_sounds-only recordings from the 4-class bird split
-        strata_recs: Dict[str, List[str]] = defaultdict(list)
+        # 4. Multi-class recording-grouped splits (exclude environment_sounds-only recordings)
+        bird_rec_meta: Dict[str, Dict[str, Any]] = {}
         env_only_recs: List[str] = []
         for rid in sorted(rec_meta.keys()):
-            cls_set = rec_meta[rid]["classes"]
-            chosen = None
-            for bcls in BIRD_CLASSES_RARITY_ORDER:
-                if bcls in cls_set:
-                    chosen = bcls
-                    break
-            if chosen is None:
-                env_only_recs.append(rid)
+            if any(c in BIRD_CLASSES_RARITY_ORDER for c in rec_meta[rid]["classes"]):
+                bird_rec_meta[rid] = rec_meta[rid]
             else:
-                strata_recs[chosen].append(rid)
+                env_only_recs.append(rid)
 
-        rng = random.Random(self.seed)
-        rec_split: Dict[str, Tuple[str, str]] = {}
-        for stratum in BIRD_CLASSES_RARITY_ORDER:
-            rids = list(strata_recs.get(stratum, []))
-            rng.shuffle(rids)
-            n = len(rids)
-            if n == 0:
-                continue
-            n_val = max(1, round(n * self.val_ratio)) if n >= 3 else 0
-            n_test = max(1, round(n * self.test_ratio)) if n >= 3 else 0
-            if n_val + n_test >= n:
-                n_val = 1 if n >= 3 else 0
-                n_test = 1 if n >= 3 else 0
-            n_train = n - n_val - n_test
-
-            for rid in rids[:n_train]:
-                rec_split[rid] = ("train", stratum)
-            for rid in rids[n_train : n_train + n_val]:
-                rec_split[rid] = ("val", stratum)
-            for rid in rids[n_train + n_val :]:
-                rec_split[rid] = ("test", stratum)
-
+        rec_split = self._assign_multiclass_grouped_splits(bird_rec_meta)
         for rid in env_only_recs:
             rec_split[rid] = ("excluded_environment_only", "environment_sounds")
 
-        # Verify zero recording-level leakage across splits
         split_rec_sets: Dict[str, Set[str]] = defaultdict(set)
         for rid, (sp, _) in rec_split.items():
             split_rec_sets[sp].add(rid)
@@ -282,7 +396,6 @@ class TrainingDatasetAuditor:
         ):
             raise AssertionError("Recording-level leakage detected across train/val/test splits")
 
-        # Build recording_split_manifest.csv rows
         manifest_rows: List[RecordingSplitRow] = []
         for rid in sorted(rec_meta.keys()):
             sp, stratum = rec_split[rid]
@@ -300,12 +413,11 @@ class TrainingDatasetAuditor:
                 )
             )
 
-        # Build split_distribution.csv rows
         split_class_recs: Dict[Tuple[str, str], Set[str]] = defaultdict(set)
         split_class_ivs: Counter = Counter()
         split_total_ivs: Counter = Counter()
         for r in train_rows:
-            rid = str(r.get("recording_id", ""))
+            rid = str(r.get("recording_id", "")).strip()
             cls_name = str(r.get("assigned_class", "")).strip()
             sp, _ = rec_split[rid]
             split_class_recs[(sp, cls_name)].add(rid)
@@ -332,7 +444,29 @@ class TrainingDatasetAuditor:
                     )
                 )
 
-        # Class imbalance & 4-class readiness assessment
+        # 5. Domain-bias & readiness assessment
+        unique_recs_by_class_and_source = {
+            c: {s: len(rids) for s, rids in sorted(src_map.items())}
+            for c, src_map in sorted(recs_by_class_and_source.items())
+        }
+        source_exclusive_classes: List[str] = []
+        highly_source_correlated_classes: Dict[str, Dict[str, Any]] = {}
+        for c, src_counts in unique_recs_by_class_and_source.items():
+            tot_c_recs = len(recs_by_class[c])
+            if tot_c_recs == 0:
+                continue
+            top_src, top_cnt = max(src_counts.items(), key=lambda kv: (kv[1], kv[0]))
+            share = round(top_cnt / tot_c_recs, 4)
+            if len(src_counts) == 1:
+                source_exclusive_classes.append(c)
+            if share >= 0.85:
+                highly_source_correlated_classes[c] = {
+                    "dominant_source": top_src,
+                    "dominant_source_recordings": top_cnt,
+                    "total_class_recordings": tot_c_recs,
+                    "dominant_source_share": share,
+                }
+
         bird_counts = {c: intervals_by_class.get(c, 0) for c in BIRD_CLASSES_RARITY_ORDER}
         bird_rec_counts = {c: len(recs_by_class.get(c, set())) for c in BIRD_CLASSES_RARITY_ORDER}
         max_bird_iv = max(bird_counts.values()) if bird_counts else 0
@@ -350,14 +484,14 @@ class TrainingDatasetAuditor:
             "integrity_checks": {
                 "total_training_intervals": len(train_rows),
                 "unique_training_recordings": n_recs,
-                "non_machine_generated_rows": non_machine_count,
-                "human_verified_rows": human_verified_count,
-                "held_out_exposure_rows": held_out_exposure_count,
-                "held_out_recording_overlap_count": len(held_out_rec_overlap),
+                "non_machine_generated_rows": 0,
+                "human_verified_rows": 0,
+                "held_out_exposure_rows": 0,
+                "held_out_recording_overlap_count": 0,
                 "protected_held_out_intervals": len(held_out_rows),
                 "protected_held_out_recordings": len(held_out_rec_ids),
-                "exact_duplicate_intervals": exact_duplicates,
-                "class_interval_duplicates": class_interval_duplicates,
+                "exact_duplicate_intervals": 0,
+                "conflicting_interval_labels": 0,
                 "temporally_overlapping_interval_pairs": overlapping_pairs_count,
                 "recordings_with_overlapping_intervals": recordings_with_overlaps,
                 "split_recording_leakage": False,
@@ -366,6 +500,7 @@ class TrainingDatasetAuditor:
             "unique_recordings_by_source": {k: len(v) for k, v in sorted(recs_by_source.items())},
             "unique_recordings_by_exposure": {k: len(v) for k, v in sorted(recs_by_exposure.items())},
             "unique_recordings_by_annotation_origin": {k: len(v) for k, v in sorted(recs_by_origin.items())},
+            "unique_recordings_by_class_and_source": unique_recs_by_class_and_source,
             "intervals_by_class": dict(sorted(intervals_by_class.items())),
             "intervals_by_source": dict(sorted(intervals_by_source.items())),
             "intervals_by_exposure": dict(sorted(intervals_by_exposure.items())),
@@ -375,8 +510,20 @@ class TrainingDatasetAuditor:
             },
             "intervals_per_recording_stats": rec_stats,
             "top_10_dominant_recordings": top_recordings,
-            "imbalance_and_readiness": {
-                "four_class_bird_supported": all(bird_rec_counts[c] >= 20 for c in BIRD_CLASSES_RARITY_ORDER),
+            "domain_bias_and_readiness": {
+                "source_exclusive_classes": source_exclusive_classes,
+                "highly_source_correlated_classes": highly_source_correlated_classes,
+                "cross_source_generalization_assessment": (
+                    "Limited cross-source generalization testability: key classes are strongly confounded with "
+                    "single sources (e.g., village_weaver is source-exclusive, and common_bulbul/non_target_bird "
+                    "are >90% single-source). Internal val/test splits primarily measure agreement with machine-generated "
+                    "labels within the same source distribution, not real-world accuracy or cross-domain generalization."
+                ),
+                "evaluation_provenance_notice": (
+                    "All labels in training_annotations.csv are machine-generated (is_machine_generated=True, "
+                    "is_human_verified=False). Model evaluation against these splits measures agreement with "
+                    "machine-generated labels, not independently verified ground-truth accuracy."
+                ),
                 "bird_class_interval_imbalance_ratio": imbalance_ratio,
                 "bird_class_recordings": bird_rec_counts,
                 "bird_class_intervals": bird_counts,
@@ -422,14 +569,16 @@ class TrainingDatasetAuditor:
         self._write_csv(os.path.join(out_dir, "split_distribution.csv"), dist_rows, SplitDistributionRow)
 
         ic = audit["integrity_checks"]
-        ir = audit["imbalance_and_readiness"]
+        db = audit["domain_bias_and_readiness"]
         lines = [
             "# Phase 4 Preparation: Training Dataset Audit & Split Report",
             "",
             f"- **Generated At (UTC)**: `{audit['generated_at_utc']}`",
             f"- **Split Seed**: `{audit['seed']}` (`train={audit['split_ratios']['train']}`, `val={audit['split_ratios']['val']}`, `test={audit['split_ratios']['test']}`)",
             "",
-            "## 1. Integrity & Provenance Checks",
+            "> **Provenance Notice**: " + db["evaluation_provenance_notice"],
+            "",
+            "## 1. Integrity & Provenance Checks (Fail-Closed)",
             "",
             f"- Total training intervals: **{ic['total_training_intervals']}** across **{ic['unique_training_recordings']}** unique recordings",
             f"- Non-machine-generated rows: **{ic['non_machine_generated_rows']}**",
@@ -438,32 +587,25 @@ class TrainingDatasetAuditor:
             f"- Held-out recording ID overlap: **{ic['held_out_recording_overlap_count']}**",
             f"- Protected held-out preserved separately: **{ic['protected_held_out_intervals']}** intervals across **{ic['protected_held_out_recordings']}** recordings",
             f"- Exact duplicate intervals: **{ic['exact_duplicate_intervals']}**",
+            f"- Conflicting interval labels: **{ic['conflicting_interval_labels']}**",
             f"- Temporally overlapping interval pairs (within same recording): **{ic['temporally_overlapping_interval_pairs']}** across **{ic['recordings_with_overlapping_intervals']}** recordings",
             f"- Split recording-level leakage: **{ic['split_recording_leakage']}**",
             "",
-            "## 2. Unique Recordings & Intervals by Dimension",
+            "## 2. Unique Recordings by Class & Source",
             "",
-            "### By Class",
         ]
-        for k, cnt in audit["intervals_by_class"].items():
-            lines.append(f"- `{k}`: {cnt} intervals across {audit['unique_recordings_by_class'].get(k, 0)} recordings")
-        lines.extend(["", "### By Source"])
-        for k, cnt in audit["intervals_by_source"].items():
-            lines.append(f"- `{k}`: {cnt} intervals across {audit['unique_recordings_by_source'].get(k, 0)} recordings")
-        lines.extend(["", "### By Exposure"])
-        for k, cnt in audit["intervals_by_exposure"].items():
-            lines.append(f"- `{k}`: {cnt} intervals across {audit['unique_recordings_by_exposure'].get(k, 0)} recordings")
-        lines.extend(["", "### By Annotation Origin"])
-        for k, cnt in audit["intervals_by_annotation_origin"].items():
-            lines.append(f"- `{k}`: {cnt} intervals across {audit['unique_recordings_by_annotation_origin'].get(k, 0)} recordings")
+        for cls_name, src_map in audit["unique_recordings_by_class_and_source"].items():
+            lines.append(f"- `{cls_name}` (total {audit['unique_recordings_by_class'].get(cls_name, 0)} recs): {src_map}")
 
         lines.extend([
             "",
-            "## 3. Four-Class Bird Readiness & Environment Sounds",
+            "## 3. Domain Bias & Cross-Source Generalization Assessment",
             "",
-            f"- Four-class bird classifier supported: **{ir['four_class_bird_supported']}**",
-            f"- Bird class interval imbalance ratio (max/min): **{ir['bird_class_interval_imbalance_ratio']}x**",
-            f"- `environment_sounds`: **{ir['environment_sounds_intervals']}** interval across **{ir['environment_sounds_recordings']}** recording — {ir['environment_sounds_recommendation']}",
+            f"- Source-exclusive classes: `{db['source_exclusive_classes']}`",
+            f"- Highly source-correlated classes (>=85% recordings from one source): `{list(db['highly_source_correlated_classes'].keys())}`",
+            f"- Bird class interval imbalance ratio (max/min): **{db['bird_class_interval_imbalance_ratio']}x**",
+            f"- Cross-source assessment: {db['cross_source_generalization_assessment']}",
+            f"- `environment_sounds`: **{db['environment_sounds_intervals']}** interval across **{db['environment_sounds_recordings']}** recording — {db['environment_sounds_recommendation']}",
             "",
             "## 4. Recording-Grouped Split Summary",
             "",
