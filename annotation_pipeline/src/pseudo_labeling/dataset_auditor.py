@@ -144,10 +144,18 @@ class TrainingDatasetAuditor:
             raise ValueError("protected_held_out.csv must be non-empty")
 
         held_out_rec_ids: Set[str] = set()
+        seen_held_out_pairs: Set[Tuple[str, str]] = set()
         for idx, row in enumerate(rows, start=1):
             rec_id = str(row.get("recording_id", "") or "").strip()
             if not rec_id:
                 raise ValueError(f"protected_held_out.csv row {idx}: blank recording_id")
+            comp_id = str(row.get("comparison_id", "") or "").strip()
+            if not comp_id:
+                raise ValueError(f"protected_held_out.csv row {idx} ({rec_id}): blank comparison_id")
+            pair = (rec_id, comp_id)
+            if pair in seen_held_out_pairs:
+                raise ValueError(f"protected_held_out.csv row {idx}: duplicate (recording_id, comparison_id) {pair}")
+            seen_held_out_pairs.add(pair)
             if str(row.get("model_exposure", "") or "").strip() != "held_out_test":
                 raise ValueError(
                     f"protected_held_out.csv row {idx}: expected model_exposure='held_out_test', "
@@ -173,6 +181,28 @@ class TrainingDatasetAuditor:
                 f"protected_held_out.csv row count ({len(rows)}) does not match "
                 f"pseudo_label_summary.json protected_held_out_total ({expected_total})"
             )
+
+        has_p2 = "protected_held_out_phase2_assigned" in counts_obj
+        has_p3 = "protected_held_out_phase3_unassigned" in counts_obj
+        if has_p2 or has_p3:
+            if not (has_p2 and has_p3):
+                raise ValueError(
+                    "pseudo_label_summary.json must include both 'protected_held_out_phase2_assigned' "
+                    "and 'protected_held_out_phase3_unassigned' when either is present"
+                )
+            p2_cnt = counts_obj["protected_held_out_phase2_assigned"]
+            p3_cnt = counts_obj["protected_held_out_phase3_unassigned"]
+            for k, v in (
+                ("protected_held_out_phase2_assigned", p2_cnt),
+                ("protected_held_out_phase3_unassigned", p3_cnt),
+            ):
+                if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+                    raise ValueError(f"pseudo_label_summary.json 'counts.{k}' must be a non-negative int, got {v!r}")
+            if p2_cnt + p3_cnt != expected_total:
+                raise ValueError(
+                    f"pseudo_label_summary.json protected held-out subcounts ({p2_cnt} + {p3_cnt}) "
+                    f"do not sum to protected_held_out_total ({expected_total})"
+                )
         return rows, held_out_rec_ids
 
     def _assign_multiclass_grouped_splits(

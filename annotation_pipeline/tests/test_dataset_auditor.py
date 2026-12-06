@@ -292,6 +292,56 @@ class TestDatasetAuditor(unittest.TestCase):
             self.assertEqual(by_cid["c1"]["split"], mixed_rec_rows[0]["split"])
             self.assertEqual(by_cid["c2"]["split"], "excluded_environment")
 
+    def test_protected_held_out_blank_comparison_id_duplicates_and_subcounts(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _write_csv(
+                os.path.join(tmpdir, "training_annotations.csv"),
+                [_train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul")],
+            )
+            _write_valid_summary(tmpdir, held_out_total=1)
+
+            # Blank comparison_id in protected_held_out.csv
+            _write_csv(
+                os.path.join(tmpdir, "protected_held_out.csv"),
+                [{"recording_id": "rec_ho_1", "comparison_id": "", "model_exposure": "held_out_test"}],
+            )
+            with self.assertRaises(ValueError):
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
+
+            # Duplicate (recording_id, comparison_id) in protected_held_out.csv
+            _write_valid_summary(tmpdir, held_out_total=2)
+            _write_csv(
+                os.path.join(tmpdir, "protected_held_out.csv"),
+                [
+                    {"recording_id": "rec_ho_1", "comparison_id": "ho_c1", "model_exposure": "held_out_test"},
+                    {"recording_id": "rec_ho_1", "comparison_id": "ho_c1", "model_exposure": "held_out_test"},
+                ],
+            )
+            with self.assertRaises(ValueError):
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
+
+            # Inconsistent protected_held_out_phase2_assigned + phase3_unassigned subcounts
+            _write_csv(
+                os.path.join(tmpdir, "protected_held_out.csv"),
+                [
+                    {"recording_id": "rec_ho_1", "comparison_id": "ho_c1", "model_exposure": "held_out_test"},
+                    {"recording_id": "rec_ho_2", "comparison_id": "ho_c2", "model_exposure": "held_out_test"},
+                ],
+            )
+            with open(os.path.join(tmpdir, "pseudo_label_summary.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "counts": {
+                            "protected_held_out_total": 2,
+                            "protected_held_out_phase2_assigned": 1,
+                            "protected_held_out_phase3_unassigned": 0,
+                        }
+                    },
+                    f,
+                )
+            with self.assertRaises(ValueError):
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
+
 
 if __name__ == "__main__":
     unittest.main()
