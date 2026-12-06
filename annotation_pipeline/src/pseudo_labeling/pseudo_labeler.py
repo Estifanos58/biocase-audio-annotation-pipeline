@@ -37,12 +37,9 @@ PHASE2_IN_SAMPLE_INDEPENDENT_BIRDNET_RULES: Set[str] = {
     "RULE_MIXED_SCENE_BIRDNET_BIRD_STRONG",
 }
 
-# Established Phase 2 source-aware rules on external recordings (never Rwandan-only).
+# Established Phase 2 source-aware rules on external recordings that do NOT depend on
+# Rwandan OOD predictions (only BirdNET-supported or positive environmental sound rules).
 PHASE2_EXTERNAL_VALID_RULES: Set[str] = {
-    "RULE_AGREEMENT_TARGET",
-    "RULE_AGREEMENT_NONTARGET",
-    "RULE_MIXED_SCENE_BIRD_PRIORITY_AGREEMENT",
-    "RULE_MIXED_SCENE_NONTARGET_AGREEMENT",
     "RULE_BIRDNET_SUPPORT_OVER_MIXED_OTHER",
     "RULE_BIRDNET_NONTARGET_OVER_MIXED_OTHER",
     "RULE_SINGLE_MODEL_BIRDNET_STRONG",
@@ -105,9 +102,12 @@ class TrainingAnnotationRecord:
     source_label: str
     model_exposure: str
     label_provenance: str
+    annotation_origin: str
     original_decision_rule: str
     training_eligibility: bool
     is_pseudo_label: bool
+    is_machine_generated: bool
+    is_human_verified: bool
     birdnet_scientific_name: str
     birdnet_common_name: str
     birdnet_confidence: float
@@ -591,8 +591,8 @@ class PseudoLabeler:
             provenance = "phase2_in_sample_birdnet_independent"
         elif exposure == "external":
             if rule_applied not in PHASE2_EXTERNAL_VALID_RULES:
-                return None, "excluded_external_invalid_rule"
-            provenance = "phase2_external_annotation"
+                return None, "excluded_external_rwandan_dependent"
+            provenance = "phase2_external_birdnet_supported"
         else:
             return None, "excluded_unknown_exposure"
 
@@ -606,9 +606,12 @@ class PseudoLabeler:
             source_label=str(row.get("source_label", "")),
             model_exposure=exposure,
             label_provenance=provenance,
+            annotation_origin="phase2_rule_engine",
             original_decision_rule=rule_applied,
             training_eligibility=True,
             is_pseudo_label=False,
+            is_machine_generated=True,
+            is_human_verified=False,
             birdnet_scientific_name=str(row.get("birdnet_scientific_name", "")),
             birdnet_common_name=str(row.get("birdnet_common_name", "")),
             birdnet_confidence=_safe_float(row.get("birdnet_confidence", 0.0)),
@@ -643,6 +646,7 @@ class PseudoLabeler:
         protected_phase2_held_out: List[PseudoLabelDecision] = []
         training_annotations: List[TrainingAnnotationRecord] = []
         phase2_training_exclusion_counts: Counter = Counter()
+        phase2_external_excluded_by_rule: Counter = Counter()
         excluded_rows: List[Dict[str, Any]] = []
         already_assigned_count = 0
         seen_unassigned_keys: Set[Tuple[str, str, float, float]] = set()
@@ -686,6 +690,8 @@ class PseudoLabeler:
                             training_annotations.append(t_rec)
                         else:
                             phase2_training_exclusion_counts[status] += 1
+                            if status == "excluded_external_rwandan_dependent":
+                                phase2_external_excluded_by_rule[str(row.get("rule_applied", "") or "")] += 1
                     else:
                         phase2_training_exclusion_counts["excluded_insufficient_or_failed"] += 1
                     continue
@@ -732,9 +738,12 @@ class PseudoLabeler:
                     source_label=s.source_label,
                     model_exposure=s.model_exposure,
                     label_provenance="phase3_silver_pseudo_label",
+                    annotation_origin="phase3_pseudo_labeling",
                     original_decision_rule=s.decision_rule,
                     training_eligibility=True,
                     is_pseudo_label=True,
+                    is_machine_generated=True,
+                    is_human_verified=False,
                     birdnet_scientific_name=s.birdnet_scientific_name,
                     birdnet_common_name=s.birdnet_common_name,
                     birdnet_confidence=s.birdnet_confidence,
@@ -772,6 +781,7 @@ class PseudoLabeler:
             protected_unassigned_count=len(protected_unassigned_held_out),
             training_annotations=training_annotations,
             phase2_training_exclusion_counts=dict(sorted(phase2_training_exclusion_counts.items())),
+            phase2_external_excluded_by_rule=dict(sorted(phase2_external_excluded_by_rule.items())),
             excluded_rows=excluded_rows,
             already_assigned_count=already_assigned_count,
             run_dir=run_dir,
@@ -812,6 +822,7 @@ class PseudoLabeler:
         protected_unassigned_count: int,
         training_annotations: List[TrainingAnnotationRecord],
         phase2_training_exclusion_counts: Dict[str, int],
+        phase2_external_excluded_by_rule: Dict[str, int],
         excluded_rows: List[Dict[str, Any]],
         already_assigned_count: int,
         run_dir: str,
@@ -840,6 +851,8 @@ class PseudoLabeler:
 
         # Training manifest distributions
         train_by_provenance = Counter(t.label_provenance for t in training_annotations)
+        train_by_origin = Counter(t.annotation_origin for t in training_annotations)
+        train_by_rule = Counter(t.original_decision_rule for t in training_annotations)
         train_by_class = Counter(t.assigned_class for t in training_annotations)
         train_by_source = Counter(t.source for t in training_annotations)
         train_by_exposure = Counter(t.model_exposure for t in training_annotations)
@@ -892,10 +905,13 @@ class PseudoLabeler:
             "training_manifest": {
                 "total": len(training_annotations),
                 "by_provenance": dict(sorted(train_by_provenance.items())),
+                "by_annotation_origin": dict(sorted(train_by_origin.items())),
+                "by_original_decision_rule": dict(sorted(train_by_rule.items())),
                 "by_class": dict(sorted(train_by_class.items())),
                 "by_source": dict(sorted(train_by_source.items())),
                 "by_exposure": dict(sorted(train_by_exposure.items())),
                 "phase2_excluded_counts": phase2_training_exclusion_counts,
+                "phase2_external_excluded_by_rule": phase2_external_excluded_by_rule,
             },
             "silver_birdnet_confidence_stats": conf_stats,
         }

@@ -295,6 +295,93 @@ class TestPseudoLabeler(unittest.TestCase):
             self.assertEqual(bytes_1, bytes_2)
             self.assertEqual(res1.summary["counts"], res2.summary["counts"])
 
+    def test_external_rwandan_dependent_rules_rejected_and_machine_provenance(self):
+        rejected_rules = [
+            "RULE_AGREEMENT_TARGET",
+            "RULE_AGREEMENT_NONTARGET",
+            "RULE_MIXED_SCENE_BIRD_PRIORITY_AGREEMENT",
+            "RULE_MIXED_SCENE_NONTARGET_AGREEMENT",
+        ]
+        allowed_rules = [
+            ("RULE_BIRDNET_SUPPORT_OVER_MIXED_OTHER", "common_bulbul"),
+            ("RULE_BIRDNET_NONTARGET_OVER_MIXED_OTHER", "non_target_bird"),
+            ("RULE_SINGLE_MODEL_BIRDNET_STRONG", "red_billed_quelea"),
+            ("RULE_SINGLE_MODEL_BIRDNET_NONTARGET_STRONG", "non_target_bird"),
+            ("RULE_MIXED_SCENE_BIRDNET_BIRD_STRONG", "village_weaver"),
+            ("RULE_POSITIVE_ENVIRONMENT_ASSIGNED", "environment_sounds"),
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            final_dir = os.path.join(tmpdir, "final")
+            os.makedirs(final_dir, exist_ok=True)
+            ann_path = os.path.join(final_dir, "automated_annotations.csv")
+
+            rows = []
+            for idx, rname in enumerate(rejected_rules):
+                rows.append(
+                    _make_row(
+                        recording_id=f"rec_rej_{idx}",
+                        comparison_id=f"rej_{idx}",
+                        model_exposure="external",
+                        assigned_target_class="common_bulbul",
+                        rule_applied=rname,
+                    )
+                )
+            for idx, (rname, cls_name) in enumerate(allowed_rules):
+                rows.append(
+                    _make_row(
+                        recording_id=f"rec_ok_{idx}",
+                        comparison_id=f"ok_{idx}",
+                        model_exposure="external",
+                        assigned_target_class=cls_name,
+                        rule_applied=rname,
+                    )
+                )
+            # Also add one Phase 3 silver row and one held-out row
+            rows.append(
+                _make_row(
+                    recording_id="rec_p3",
+                    comparison_id="p3_silver",
+                    model_exposure="external",
+                    birdnet_confidence="0.80",
+                )
+            )
+            rows.append(
+                _make_row(
+                    recording_id="rec_ho",
+                    comparison_id="ho_1",
+                    model_exposure="held_out_test",
+                    assigned_target_class="common_bulbul",
+                    rule_applied="RULE_SINGLE_MODEL_BIRDNET_STRONG",
+                )
+            )
+
+            fieldnames = list(rows[0].keys())
+            with open(ann_path, "w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=fieldnames)
+                w.writeheader()
+                w.writerows(rows)
+
+            res = self.labeler.run_on_run_dir(tmpdir)
+            train_cids = {t.comparison_id for t in res.training_annotations}
+            for idx in range(len(rejected_rules)):
+                self.assertNotIn(f"rej_{idx}", train_cids)
+            for idx in range(len(allowed_rules)):
+                self.assertIn(f"ok_{idx}", train_cids)
+            self.assertIn("p3_silver", train_cids)
+            self.assertNotIn("ho_1", train_cids)
+
+            for t in res.training_annotations:
+                self.assertTrue(t.is_machine_generated)
+                self.assertFalse(t.is_human_verified)
+                if t.comparison_id == "p3_silver":
+                    self.assertEqual(t.annotation_origin, "phase3_pseudo_labeling")
+                else:
+                    self.assertEqual(t.annotation_origin, "phase2_rule_engine")
+
+            excluded_by_rule = res.summary["training_manifest"]["phase2_external_excluded_by_rule"]
+            for rname in rejected_rules:
+                self.assertEqual(excluded_by_rule[rname], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
