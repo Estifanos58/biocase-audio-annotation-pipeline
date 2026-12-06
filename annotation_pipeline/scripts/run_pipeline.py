@@ -39,6 +39,7 @@ from annotation_pipeline.src.annotation.rule_engine import RuleEngine, Annotatio
 from annotation_pipeline.src.validation.validator import PipelineValidator
 from annotation_pipeline.src.reporting.report_generator import ReportGenerator
 from annotation_pipeline.src.evaluation.evaluator import PipelineEvaluator
+from annotation_pipeline.src.pseudo_labeling.pseudo_labeler import PseudoLabeler, PseudoLabelingResult
 
 logger = logging.getLogger("annotation_pipeline")
 
@@ -697,6 +698,26 @@ class PipelineOrchestrator:
         summary = generator.generate_all_reports()
         logger.info("Reports successfully generated in %s", os.path.join(self.run_dir, "final"))
 
+    def cmd_pseudo_label(self) -> PseudoLabelingResult:
+        """Runs Phase 3 source-aware automatic pseudo-labeling on saved production outputs."""
+        logger.info("=== STAGE: SOURCE-AWARE PSEUDO-LABELING ===")
+        labeler = PseudoLabeler(
+            config_path=self.config_path if hasattr(self, "config_path") else None,
+            taxonomy_path=self.taxonomy_path if hasattr(self, "taxonomy_path") else None,
+        )
+        result = labeler.run_on_run_dir(self.run_dir)
+        c = result.summary["counts"]
+        logger.info(
+            "Pseudo-labeling complete: analyzed=%d, silver=%d, candidate=%d, unlabeled=%d, protected_held_out=%d, excluded=%d",
+            c["eligible_unassigned_analyzed"],
+            c["silver_training_eligible"],
+            c["candidate_non_held_out"],
+            c["unlabeled_non_held_out"],
+            c["protected_held_out"],
+            c["excluded_insufficient_or_failed"],
+        )
+        return result
+
     def run_pilot(self, count_per_group: int = 2, include_extra_recording_ids: Optional[List[str]] = None) -> Dict:
         """Runs complete pilot pipeline on a diverse subset (14-22 recordings) with process-tree benchmarking."""
         logger.info("=== STARTING PILOT RUN (PHASE 2.6) ===")
@@ -863,6 +884,7 @@ def main():
         "validate",
         "evaluate",
         "report",
+        "pseudo-label",
         "pilot",
         "all",
     ], help="Pipeline command to execute")
@@ -905,6 +927,8 @@ def main():
         orchestrator.cmd_evaluate()
     elif args.command == "report":
         orchestrator.cmd_report()
+    elif args.command == "pseudo-label":
+        orchestrator.cmd_pseudo_label()
     elif args.command == "pilot":
         orchestrator.run_pilot(count_per_group=args.count_per_group, include_extra_recording_ids=["rec_a6d569ba1cb8"])
     elif args.command == "all":
