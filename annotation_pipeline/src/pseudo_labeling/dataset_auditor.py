@@ -24,6 +24,7 @@ BIRD_CLASSES_RARITY_ORDER: Tuple[str, ...] = (
     "non_target_bird",
 )
 VALID_TRAINING_CLASSES: Set[str] = set(BIRD_CLASSES_RARITY_ORDER) | {"environment_sounds"}
+PERMITTED_TRAINING_EXPOSURES: Set[str] = {"external", "in_sample"}
 REQUIRED_HELD_OUT_COLUMNS: Set[str] = {"recording_id", "comparison_id", "model_exposure"}
 REQUIRED_TRAINING_COLUMNS: Set[str] = {
     "recording_id",
@@ -108,7 +109,9 @@ class TrainingDatasetAuditor:
         self.test_ratio = test_ratio
         self.seed = seed
 
-    def _load_and_validate_held_out(self, held_out_path: str) -> Tuple[List[Dict[str, Any]], Set[str]]:
+    def _load_and_validate_held_out(
+        self, held_out_path: str, summary_path: str
+    ) -> Tuple[List[Dict[str, Any]], Set[str]]:
         if not os.path.exists(held_out_path):
             raise FileNotFoundError(f"Required protected_held_out.csv missing at {held_out_path}")
         with open(held_out_path, "r", encoding="utf-8") as f:
@@ -118,6 +121,9 @@ class TrainingDatasetAuditor:
             if missing:
                 raise ValueError(f"protected_held_out.csv missing required columns: {sorted(missing)}")
             rows = list(reader)
+
+        if not rows:
+            raise ValueError("protected_held_out.csv must be non-empty")
 
         held_out_rec_ids: Set[str] = set()
         for idx, row in enumerate(rows, start=1):
@@ -130,6 +136,16 @@ class TrainingDatasetAuditor:
                     f"got '{row.get('model_exposure', '')}'"
                 )
             held_out_rec_ids.add(rec_id)
+
+        if os.path.exists(summary_path):
+            with open(summary_path, "r", encoding="utf-8") as f:
+                summary_data = json.load(f)
+            expected_total = summary_data.get("counts", {}).get("protected_held_out_total")
+            if expected_total is not None and len(rows) != int(expected_total):
+                raise ValueError(
+                    f"protected_held_out.csv row count ({len(rows)}) does not match "
+                    f"pseudo_label_summary.json protected_held_out_total ({expected_total})"
+                )
         return rows, held_out_rec_ids
 
     def _assign_multiclass_grouped_splits(
@@ -214,10 +230,11 @@ class TrainingDatasetAuditor:
     ) -> Dict[str, Any]:
         train_path = os.path.join(pseudo_labeling_dir, "training_annotations.csv")
         held_out_path = os.path.join(pseudo_labeling_dir, "protected_held_out.csv")
+        summary_path = os.path.join(pseudo_labeling_dir, "pseudo_label_summary.json")
         if not os.path.exists(train_path):
             raise FileNotFoundError(f"Missing training_annotations.csv at {train_path}")
 
-        held_out_rows, held_out_rec_ids = self._load_and_validate_held_out(held_out_path)
+        held_out_rows, held_out_rec_ids = self._load_and_validate_held_out(held_out_path, summary_path)
 
         out_dir = output_dir or pseudo_labeling_dir
         os.makedirs(out_dir, exist_ok=True)
@@ -231,6 +248,7 @@ class TrainingDatasetAuditor:
             train_rows = list(reader)
 
         seen_exact_keys: Set[Tuple[str, str, float, float]] = set()
+        seen_class_interval_keys: Set[Tuple[str, float, float, str]] = set()
         interval_labels_by_span: Dict[Tuple[str, float, float], Set[str]] = defaultdict(set)
 
         intervals_by_rec: Dict[str, List[Tuple[float, float, str]]] = defaultdict(list)
@@ -254,6 +272,8 @@ class TrainingDatasetAuditor:
                 raise ValueError(f"Row {idx}: blank recording_id")
 
             cid = str(r.get("comparison_id", "") or "").strip()
+            if not cid:
+                raise ValueError(f"Row {idx} ({rec_id}): blank comparison_id")
             start_s = _parse_finite_float(r.get("interval_start_sec"), "interval_start_sec", idx)
             end_s = _parse_finite_float(r.get("interval_end_sec"), "interval_end_sec", idx)
             if end_s <= start_s:
@@ -266,8 +286,14 @@ class TrainingDatasetAuditor:
                 raise ValueError(f"Row {idx} ({rec_id}): unrecognized assigned_class '{cls_name}'")
 
             source = str(r.get("source", "") or "").strip()
+            if not source:
+                raise ValueError(f"Row {idx} ({rec_id}): blank source")
             exposure = str(r.get("model_exposure", "") or "").strip()
+            if not exposure:
+                raise ValueError(f"Row {idx} ({rec_id}): blank model_exposure")
             origin = str(r.get("annotation_origin", "") or "").strip()
+            if not origin:
+                raise ValueError(f"Row {idx} ({rec_id}): blank annotation_origin")
 
             is_machine = _parse_strict_bool(r.get("is_machine_generated"), "is_machine_generated", idx)
             is_human = _parse_strict_bool(r.get("is_human_verified"), "is_human_verified", idx)
@@ -281,11 +307,23 @@ class TrainingDatasetAuditor:
 
             if exposure == "held_out_test" or rec_id in held_out_rec_ids:
                 raise ValueError(f"Row {idx}: held-out leakage detected for recording_id='{rec_id}'")
+            if exposure not in PERMITTED_TRAINING_EXPOSURES:
+                raise ValueError(
+                    f"Row {idx} ({rec_id}): invalid model_exposure '{exposure}'; "
+                    f"expected one of {sorted(PERMITTED_TRAINING_EXPOSURES)}"
+                )
 
             ek = (rec_id, cid, start_s, end_s)
             if ek in seen_exact_keys:
                 raise ValueError(f"Row {idx}: duplicate interval key {ek}")
             seen_exact_keys.add(ek)
+
+            ck = (rec_id, round(start_s, 6), round(end_s, 6), cls_name)
+            if ck in seen_class_interval_keys:
+                raise ValueError(
+                    f"Row {idx}: duplicate interval (independent of comparison_id) {ck}"
+                )
+            seen_class_interval_keys.add(ck)
 
             span_key = (rec_id, round(start_s, 6), round(end_s, 6))
             interval_labels_by_span[span_key].add(cls_name)
@@ -419,7 +457,12 @@ class TrainingDatasetAuditor:
         for r in train_rows:
             rid = str(r.get("recording_id", "")).strip()
             cls_name = str(r.get("assigned_class", "")).strip()
-            sp, _ = rec_split[rid]
+            # Ensure environment_sounds intervals never enter the 4-class bird splits,
+            # even when a recording contains both bird and environment_sounds labels.
+            if cls_name == "environment_sounds":
+                sp = "excluded_environment_only"
+            else:
+                sp, _ = rec_split[rid]
             split_class_recs[(sp, cls_name)].add(rid)
             split_class_ivs[(sp, cls_name)] += 1
             split_total_ivs[sp] += 1
@@ -473,6 +516,18 @@ class TrainingDatasetAuditor:
         min_bird_iv = min(v for v in bird_counts.values() if v > 0) if any(bird_counts.values()) else 0
         imbalance_ratio = round(max_bird_iv / min_bird_iv, 2) if min_bird_iv > 0 else 0.0
 
+        corr_details = ", ".join(
+            f"{c} ({info['dominant_source_share'] * 100:.1f}% {info['dominant_source']})"
+            for c, info in sorted(highly_source_correlated_classes.items())
+        )
+        cross_source_text = (
+            "Limited cross-source generalization testability: "
+            + (f"source-exclusive classes={source_exclusive_classes}; " if source_exclusive_classes else "")
+            + (f"highly source-correlated classes: {corr_details}. " if corr_details else "no single-source dominance >=85%. ")
+            + "Internal val/test splits primarily measure agreement with machine-generated labels within "
+            "the same source distribution, not real-world accuracy or cross-domain generalization."
+        )
+
         audit = {
             "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "seed": self.seed,
@@ -513,12 +568,7 @@ class TrainingDatasetAuditor:
             "domain_bias_and_readiness": {
                 "source_exclusive_classes": source_exclusive_classes,
                 "highly_source_correlated_classes": highly_source_correlated_classes,
-                "cross_source_generalization_assessment": (
-                    "Limited cross-source generalization testability: key classes are strongly confounded with "
-                    "single sources (e.g., village_weaver is source-exclusive, and common_bulbul/non_target_bird "
-                    "are >90% single-source). Internal val/test splits primarily measure agreement with machine-generated "
-                    "labels within the same source distribution, not real-world accuracy or cross-domain generalization."
-                ),
+                "cross_source_generalization_assessment": cross_source_text,
                 "evaluation_provenance_notice": (
                     "All labels in training_annotations.csv are machine-generated (is_machine_generated=True, "
                     "is_human_verified=False). Model evaluation against these splits measures agreement with "
@@ -536,7 +586,11 @@ class TrainingDatasetAuditor:
             },
             "split_summary": {
                 sp: {
-                    "recordings": len(split_rec_sets.get(sp, set())),
+                    "recordings": (
+                        len(split_class_recs.get((sp, "environment_sounds"), set()))
+                        if sp == "excluded_environment_only"
+                        else len(split_rec_sets.get(sp, set()))
+                    ),
                     "intervals": split_total_ivs.get(sp, 0),
                 }
                 for sp in ("train", "val", "test", "excluded_environment_only")

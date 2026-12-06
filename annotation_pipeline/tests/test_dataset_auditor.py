@@ -185,6 +185,77 @@ class TestDatasetAuditor(unittest.TestCase):
             with self.assertRaises(ValueError):
                 TrainingDatasetAuditor().audit_and_split(tmpdir)
 
+    def test_empty_protected_held_out_and_summary_mismatch_rejected(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            _write_csv(
+                os.path.join(tmpdir, "training_annotations.csv"),
+                [_train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul")],
+            )
+            # Empty protected_held_out.csv (header only)
+            with open(os.path.join(tmpdir, "protected_held_out.csv"), "w", encoding="utf-8") as f:
+                f.write("recording_id,comparison_id,model_exposure\n")
+            with self.assertRaises(ValueError):
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
+
+            # Non-empty protected_held_out.csv but mismatched pseudo_label_summary.json
+            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
+            with open(os.path.join(tmpdir, "pseudo_label_summary.json"), "w", encoding="utf-8") as f:
+                json.dump({"counts": {"protected_held_out_total": 999}}, f)
+            with self.assertRaises(ValueError):
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
+
+    def test_duplicate_interval_different_comparison_id_rejected(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows = [
+                _train_row("rec_1", "cmp_A", 0.0, 3.0, "common_bulbul"),
+                _train_row("rec_1", "cmp_B", 0.0, 3.0, "common_bulbul"),
+            ]
+            _write_csv(os.path.join(tmpdir, "training_annotations.csv"), rows)
+            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
+            with self.assertRaises(ValueError):
+                TrainingDatasetAuditor().audit_and_split(tmpdir)
+
+    def test_blank_metadata_and_invalid_exposure_rejected(self):
+        bad_rows = [
+            _train_row("rec_1", "", 0.0, 3.0, "common_bulbul"),  # blank comparison_id
+            _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul", source=""),  # blank source
+            _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul", exposure=""),  # blank exposure
+            _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul", origin=""),  # blank origin
+            _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul", exposure="held_out_test"),
+            _train_row("rec_1", "c1", 0.0, 3.0, "common_bulbul", exposure="unknown_split"),
+        ]
+        for bad in bad_rows:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                _write_csv(os.path.join(tmpdir, "training_annotations.csv"), [bad])
+                _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
+                with self.assertRaises(ValueError):
+                    TrainingDatasetAuditor().audit_and_split(tmpdir)
+
+    def test_mixed_bird_and_environment_recording_excludes_environment_from_splits(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rows = [
+                _train_row("rec_mixed", "c1", 0.0, 3.0, "common_bulbul"),
+                _train_row("rec_mixed", "c2", 3.0, 6.0, "environment_sounds"),
+                _train_row("rec_b2", "c3", 0.0, 3.0, "village_weaver"),
+                _train_row("rec_b3", "c4", 0.0, 3.0, "red_billed_quelea"),
+            ]
+            _write_csv(os.path.join(tmpdir, "training_annotations.csv"), rows)
+            _write_csv(os.path.join(tmpdir, "protected_held_out.csv"), _valid_ho_rows())
+
+            audit = TrainingDatasetAuditor(seed=42).audit_and_split(tmpdir)
+            self.assertEqual(audit["split_summary"]["excluded_environment_only"]["intervals"], 1)
+            self.assertEqual(audit["split_summary"]["excluded_environment_only"]["recordings"], 1)
+
+            with open(os.path.join(tmpdir, "split_distribution.csv"), "r", encoding="utf-8") as f:
+                dist = list(csv.DictReader(f))
+            for d in dist:
+                if d["assigned_class"] == "environment_sounds":
+                    self.assertEqual(d["split"], "excluded_environment_only")
+                else:
+                    self.assertIn(d["split"], {"train", "val", "test"})
+
 
 if __name__ == "__main__":
     unittest.main()
