@@ -9,7 +9,7 @@ from annotation_pipeline.src.pseudo_labeling.recovery_auditor import DatasetReco
 
 def _write_csv(path, rows):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    fieldnames = list(rows[0].keys())
+    fieldnames = list(dict.fromkeys(k for r in rows for k in r.keys()))
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=fieldnames)
         w.writeheader()
@@ -53,10 +53,24 @@ class TestDatasetRecoveryAuditor(unittest.TestCase):
                     "source": "rwandan_edge_impulse",
                     "original_split": "training",
                     "model_exposure": "in_sample",
-                    "source_label": "RedBilledQuelea",
+                    "source_label": "",
                     "mapped_class": "red_billed_quelea",
                     "effective_duration_sec": "3.0",
+                    "quality_quality_status": "ok",
                     "quality_issue_flags": "",
+                },
+                {
+                    "recording_id": "rec_rw_trn_rev",
+                    "file_path": "/audio/rw_trn_rev.wav",
+                    "file_name": "rw_trn_rev.wav",
+                    "source": "rwandan_edge_impulse",
+                    "original_split": "training",
+                    "model_exposure": "in_sample",
+                    "source_label": "",
+                    "mapped_class": "red_billed_quelea",
+                    "effective_duration_sec": "3.0",
+                    "quality_quality_status": "review",
+                    "quality_issue_flags": "some_full_scale_samples",
                 },
                 {
                     "recording_id": "rec_rw_ov",
@@ -190,6 +204,36 @@ class TestDatasetRecoveryAuditor(unittest.TestCase):
                     "acoustic_scene_type": "mixed_bird_and_environment",
                     "environmental_noise_detected": "True",
                 },
+                {
+                    "recording_id": "rec_bio_1",
+                    "comparison_id": "c_bio_dual_agree",
+                    "interval_start_sec": "1.5",
+                    "interval_end_sec": "2.75",
+                    "assigned_target_class": "red_billed_quelea",
+                    "rule_applied": "RULE_AGREEMENT_TARGET",
+                    "model_exposure": "external",
+                    "source": "biodcase2026",
+                    "birdnet_confidence": "0.70",
+                    "birdnet_mapped_class": "red_billed_quelea",
+                    "rwandan_winning_score": "0.85",
+                    "acoustic_scene_type": "pure_bird",
+                    "environmental_noise_detected": "False",
+                },
+                {
+                    "recording_id": "rec_rw_trn_rev",
+                    "comparison_id": "c_rw_trn_rev_agree",
+                    "interval_start_sec": "0.0",
+                    "interval_end_sec": "1.5",
+                    "assigned_target_class": "red_billed_quelea",
+                    "rule_applied": "RULE_AGREEMENT_TARGET",
+                    "model_exposure": "in_sample",
+                    "source": "rwandan_edge_impulse",
+                    "birdnet_confidence": "0.72",
+                    "birdnet_mapped_class": "red_billed_quelea",
+                    "rwandan_winning_score": "0.95",
+                    "acoustic_scene_type": "pure_bird",
+                    "environmental_noise_detected": "False",
+                },
             ],
         )
 
@@ -250,14 +294,22 @@ class TestDatasetRecoveryAuditor(unittest.TestCase):
                 master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
                 decoded_duplicates_path=dup_path,
                 verification_manifest_path=ver_path,
+                expected_held_out_intervals=1,
+                expected_held_out_recordings=1,
             )
             summary = auditor.run_audit(output_dir=out_dir)
 
-            self.assertEqual(summary["excluded_phase2_intervals"]["total"], 5)
-            self.assertEqual(summary["excluded_phase2_intervals"]["potentially_recoverable_total"], 2)
-            self.assertEqual(summary["excluded_phase2_intervals"]["must_remain_excluded_total"], 3)
+            self.assertEqual(summary["excluded_phase2_intervals"]["total"], 7)
+            # Only the quality-ok in-sample Rwandan interval is safe_for_training=True; external dual-agreement is False
+            self.assertEqual(summary["excluded_phase2_intervals"]["potentially_recoverable_total"], 1)
+            self.assertEqual(summary["excluded_phase2_intervals"]["must_remain_excluded_total"], 6)
             self.assertEqual(summary["constraints"]["rwandan_other_windows_not_mapped_to_environment"], 1)
             self.assertEqual(summary["environment_candidate_audit"]["unique_birdnet_env_windows"], 1)
+            self.assertEqual(summary["rwandan_training_quality_audit"]["total_non_overlapping_training_recordings"], 2)
+            self.assertEqual(summary["rwandan_training_quality_audit"]["by_quality_status"], {"ok": 1, "review": 1})
+            self.assertEqual(summary["rwandan_training_quality_audit"]["usable_1_5s_windows_total"], 4)
+            self.assertEqual(summary["rwandan_training_quality_audit"]["usable_1_5s_windows_quality_approved"], 2)
+            self.assertEqual(summary["rwandan_training_quality_audit"]["usable_1_5s_windows_quality_review"], 2)
 
             for fname in [
                 "excluded_interval_recovery_audit.csv",
@@ -271,11 +323,56 @@ class TestDatasetRecoveryAuditor(unittest.TestCase):
             with open(os.path.join(out_dir, "excluded_interval_recovery_audit.csv"), encoding="utf-8") as f:
                 tiers = {r["comparison_id"]: (r["recovery_tier"], r["safe_for_training"]) for r in csv.DictReader(f)}
 
-            self.assertEqual(tiers["c_ext_agree"], ("recoverable_external_dual_agreement", "True"))
-            self.assertEqual(tiers["c_rw_trn_agree"], ("recoverable_in_sample_triple_support", "True"))
+            self.assertEqual(tiers["c_ext_agree"], ("candidate_external_dual_agreement_requires_validation", "False"))
+            self.assertEqual(tiers["c_bio_dual_agree"], ("unverified_external_dual_agreement_candidate", "False"))
+            self.assertEqual(tiers["c_rw_trn_agree"], ("in_sample_source_labeled_quality_approved_subset", "True"))
+            self.assertEqual(tiers["c_rw_trn_rev_agree"], ("in_sample_source_labeled_requires_quality_review_subset", "False"))
             self.assertEqual(tiers["c_dup_agree"], ("must_exclude_duplicate_copy", "False"))
             self.assertEqual(tiers["c_rw_ov_agree"], ("quarantine_held_out_overlap_review", "False"))
             self.assertEqual(tiers["c_rw_ho_agree"], ("must_exclude_protected_held_out", "False"))
+
+            with open(os.path.join(out_dir, "source_labeled_audio_inventory.csv"), encoding="utf-8") as f:
+                src_rows = {r["recording_id"]: r for r in csv.DictReader(f)}
+
+            # Requirement 5: source_label populated when mapped_class == red_billed_quelea
+            self.assertEqual(src_rows["rec_rw_trn"]["source_label"], "RedBilledQuelea")
+            self.assertEqual(src_rows["rec_rw_trn"]["recovery_assessment"], "source_labeled_quality_approved")
+            self.assertEqual(src_rows["rec_rw_trn"]["safe_for_training"], "True")
+            self.assertEqual(src_rows["rec_rw_trn_rev"]["source_label"], "RedBilledQuelea")
+            self.assertEqual(src_rows["rec_rw_trn_rev"]["recovery_assessment"], "source_labeled_requires_quality_review")
+            self.assertEqual(src_rows["rec_rw_trn_rev"]["safe_for_training"], "False")
+
+    def test_hardened_held_out_validation_rejects_mismatch_and_leakage(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            run_dir, dup_path, ver_path = self._build_fixture_run(tmpdir)
+            out_dir = os.path.join(tmpdir, "out")
+            os.makedirs(out_dir, exist_ok=True)
+
+            # Default expects 490 intervals across 245 recordings -> must fail closed on 1-row fixture
+            strict_auditor = DatasetRecoveryAuditor(
+                run_dir=run_dir,
+                master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
+                decoded_duplicates_path=dup_path,
+                verification_manifest_path=ver_path,
+            )
+            with self.assertRaises(ValueError):
+                strict_auditor.run_audit(output_dir=out_dir)
+
+            # Recording-level leakage even with a different comparison_id -> must fail closed
+            _write_csv(
+                os.path.join(run_dir, "final/pseudo_labeling/training_annotations.csv"),
+                [{"recording_id": "rec_rw_ho", "comparison_id": "different_cid"}],
+            )
+            leak_auditor = DatasetRecoveryAuditor(
+                run_dir=run_dir,
+                master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
+                decoded_duplicates_path=dup_path,
+                verification_manifest_path=ver_path,
+                expected_held_out_intervals=1,
+                expected_held_out_recordings=1,
+            )
+            with self.assertRaises(ValueError):
+                leak_auditor.run_audit(output_dir=out_dir)
 
 
 if __name__ == "__main__":

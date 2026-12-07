@@ -1,11 +1,77 @@
 {
-  "generated_at_utc": "2026-12-07T11:41:39.785760+00:00",
+  "generated_at_utc": "2026-12-07T12:55:13.587422+00:00",
   "run_dir": "annotation_pipeline/runs/run_full_production_002_repaired",
   "constraints": {
     "read_only": true,
     "protected_held_out_intervals_preserved": 490,
     "protected_held_out_recordings_preserved": 245,
+    "protected_comparison_id_leakage_in_training": 0,
+    "protected_recording_id_leakage_in_training": 0,
     "rwandan_other_windows_not_mapped_to_environment": 8851
+  },
+  "corrected_recovery_summary": {
+    "independently_source_labeled_quality_approved": {
+      "rwandan_training_recordings": 397,
+      "rwandan_training_usable_1_5s_windows": 794,
+      "in_sample_phase2_subset_intervals_included_above": 426,
+      "note": "In-sample Phase 2 intervals are a strict subset of the 963 Rwandan training recordings and are not double-counted."
+    },
+    "source_labeled_requires_quality_review": {
+      "rwandan_training_recordings_quality_review": 566,
+      "rwandan_training_usable_1_5s_windows_quality_review": 1132,
+      "in_sample_phase2_subset_intervals_included_above": 816,
+      "recording_level_source_labeled_external_recordings": 1410,
+      "note": "Rwandan clips flagged for clipping/full-scale review; Xeno-canto/non_target_bird have recording-level labels only and require interval gating."
+    },
+    "model_agreement_candidates": {
+      "external_dual_agreement_intervals_requiring_validation": 12961,
+      "safe_for_training": false,
+      "note": "BirdNET + Rwandan agreement on external recordings (Xeno-canto / non_target_bird); not safe_for_training without independent source-label or defensible validation."
+    },
+    "unverified_samples": {
+      "biodcase_external_dual_agreement_intervals": 74,
+      "biodcase_corpus_recordings": 200,
+      "single_model_rwandan_only_intervals": 126,
+      "phase3_candidate_intervals": 20660,
+      "phase3_unlabeled_intervals": 1949,
+      "birdnet_environment_windows": 107,
+      "safe_for_training": false
+    },
+    "protected_or_duplicate_samples": {
+      "protected_held_out_recordings": 245,
+      "protected_held_out_intervals": 490,
+      "protected_held_out_phase2_assigned_intervals": 346,
+      "overlap_quarantined_rwandan_recordings": 29,
+      "overlap_quarantined_phase2_assigned_intervals": 49,
+      "duplicate_copy_recordings": 4,
+      "duplicate_copy_phase2_assigned_intervals": 28,
+      "safe_for_training": false
+    }
+  },
+  "rwandan_training_quality_audit": {
+    "total_non_overlapping_training_recordings": 963,
+    "excluded_testing_recordings": 245,
+    "excluded_overlap_quarantined_recordings": 29,
+    "by_quality_status": {
+      "review": 566,
+      "ok": 397
+    },
+    "by_clipping_fullscale_severity": {
+      "significant_full_scale_samples": 250,
+      "some_full_scale_samples": 316,
+      "none": 397
+    },
+    "by_duration_sec": {
+      "3.0": 963
+    },
+    "actual_duration_min_sec": 3.000031,
+    "actual_duration_max_sec": 3.000094,
+    "usable_1_5s_windows_total": 1926,
+    "usable_1_5s_windows_quality_approved": 794,
+    "usable_1_5s_windows_quality_review": 1132,
+    "label_eligible_recordings": 963,
+    "audio_quality_eligible_recordings": 397,
+    "both_label_and_audio_quality_eligible_recordings": 397
   },
   "excluded_phase2_intervals": {
     "total": 14826,
@@ -37,25 +103,39 @@
       "RULE_MIXED_SCENE_RWANDAN_BIRD_STRONG": 1
     },
     "by_recovery_tier": {
-      "recoverable_external_dual_agreement": 13035,
+      "unverified_external_dual_agreement_candidate": 74,
+      "candidate_external_dual_agreement_requires_validation": 12961,
       "must_exclude_duplicate_copy": 28,
       "must_exclude_protected_held_out": 346,
-      "recoverable_in_sample_triple_support": 1242,
+      "in_sample_source_labeled_requires_quality_review_subset": 816,
       "quarantine_held_out_overlap_review": 49,
-      "excluded_single_model_rwandan_only": 126
+      "excluded_single_model_rwandan_only": 126,
+      "in_sample_source_labeled_quality_approved_subset": 426
     },
     "red_billed_quelea_breakdown": {
-      "external|RULE_AGREEMENT_TARGET|recoverable_external_dual_agreement": 133,
+      "external|RULE_AGREEMENT_TARGET|unverified_external_dual_agreement_candidate": 6,
       "held_out_test|RULE_AGREEMENT_TARGET|must_exclude_protected_held_out": 295,
       "held_out_test|RULE_SINGLE_MODEL_BIRDNET_STRONG|must_exclude_protected_held_out": 4,
       "held_out_test|RULE_SINGLE_MODEL_RWANDAN_STRONG|must_exclude_protected_held_out": 31,
-      "in_sample|RULE_AGREEMENT_TARGET|recoverable_in_sample_triple_support": 1242,
+      "in_sample|RULE_AGREEMENT_TARGET|in_sample_source_labeled_requires_quality_review_subset": 816,
       "in_sample|RULE_AGREEMENT_TARGET|quarantine_held_out_overlap_review": 43,
       "in_sample|RULE_SINGLE_MODEL_RWANDAN_STRONG|excluded_single_model_rwandan_only": 100,
-      "in_sample|RULE_SINGLE_MODEL_RWANDAN_STRONG|quarantine_held_out_overlap_review": 5
+      "in_sample|RULE_AGREEMENT_TARGET|in_sample_source_labeled_quality_approved_subset": 426,
+      "in_sample|RULE_SINGLE_MODEL_RWANDAN_STRONG|quarantine_held_out_overlap_review": 5,
+      "external|RULE_AGREEMENT_TARGET|candidate_external_dual_agreement_requires_validation": 127
     },
-    "potentially_recoverable_total": 14277,
-    "must_remain_excluded_total": 549
+    "in_sample_triple_support_verification": {
+      "total_intervals": 1242,
+      "unique_recordings": 679,
+      "all_match_expected_rwandan_source_label": true,
+      "source_label_conflicts": 0,
+      "all_within_non_overlapping_training_recordings": true,
+      "quality_approved_intervals": 426,
+      "quality_review_intervals": 816,
+      "double_counted_with_963_recordings": false
+    },
+    "potentially_recoverable_total": 426,
+    "must_remain_excluded_total": 14400
   },
   "source_labeled_inventory": {
     "total_corpus_recordings": 2851,
@@ -65,11 +145,14 @@
       "non_target_bird|recording_level_source_label_interval_gating_required": 865,
       "non_target_bird|must_exclude_duplicate_copy": 4,
       "rwandan_edge_impulse|must_exclude_protected_held_out": 245,
-      "rwandan_edge_impulse|recoverable_rwandan_source_labeled_clip": 963,
-      "rwandan_edge_impulse|quarantine_held_out_overlap_review": 29
+      "rwandan_edge_impulse|source_labeled_requires_quality_review": 566,
+      "rwandan_edge_impulse|quarantine_held_out_overlap_review": 29,
+      "rwandan_edge_impulse|source_labeled_quality_approved": 397
     },
     "rwandan_training_total": 992,
-    "rwandan_training_safe_source_labeled": 963,
+    "rwandan_training_non_overlapping": 963,
+    "rwandan_training_safe_source_labeled": 397,
+    "rwandan_training_requires_quality_review": 566,
     "rwandan_training_quarantined_overlap": 29,
     "rwandan_testing_protected": 245
   },

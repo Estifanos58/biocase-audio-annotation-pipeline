@@ -62,11 +62,15 @@ class DatasetRecoveryAuditor:
         master_manifest_path: str = "reports/dataset_manifest_final/master_dataset_manifest_full_quality.csv",
         decoded_duplicates_path: str = "reports/duplicate_scan/decoded_audio_duplicates.csv",
         verification_manifest_path: str = "reports/duplicate_verification/verification_manifest.csv",
+        expected_held_out_intervals: int = 490,
+        expected_held_out_recordings: int = 245,
     ) -> None:
         self.run_dir = run_dir
         self.master_manifest_path = master_manifest_path
         self.decoded_duplicates_path = decoded_duplicates_path
         self.verification_manifest_path = verification_manifest_path
+        self.expected_held_out_intervals = expected_held_out_intervals
+        self.expected_held_out_recordings = expected_held_out_recordings
 
     def _load_duplicate_basenames(self) -> Set[str]:
         if not os.path.exists(self.decoded_duplicates_path):
@@ -87,6 +91,33 @@ class DatasetRecoveryAuditor:
                 if "rwandan_training" in val:
                     flagged.add(os.path.basename(val))
         return flagged
+
+    @staticmethod
+    def _resolve_source_label(rec_inv: Dict[str, str]) -> str:
+        raw_label = rec_inv.get("source_label", "").strip()
+        mapped_cls = rec_inv.get("mapped_class", "").strip()
+        source = rec_inv.get("source", "").strip()
+        if raw_label:
+            return raw_label
+        if source == "rwandan_edge_impulse" and mapped_cls == "red_billed_quelea":
+            return "RedBilledQuelea"
+        return rec_inv.get("species", "").strip() or mapped_cls
+
+    @staticmethod
+    def _resolve_audio_quality(rec_inv: Dict[str, str], mf_row: Dict[str, str]) -> Tuple[str, str, str, bool]:
+        qual_status = (mf_row.get("quality_quality_status") or rec_inv.get("quality_quality_status") or "").strip()
+        qual_flags = (rec_inv.get("quality_issue_flags") or mf_row.get("quality_issue_flags") or "").strip()
+        qual_rec = (mf_row.get("quality_usage_recommendation") or "").strip()
+        if not qual_flags:
+            severity = "none"
+        elif "significant_full_scale_samples" in qual_flags:
+            severity = "significant_full_scale_samples"
+        elif "some_full_scale_samples" in qual_flags:
+            severity = "some_full_scale_samples"
+        else:
+            severity = qual_flags
+        audio_quality_ok = (qual_status == "ok") and (not qual_flags)
+        return qual_status, qual_flags, qual_rec or severity, audio_quality_ok
 
     @staticmethod
     def _classify_exclusion_reason(row: Dict[str, str]) -> str:
@@ -117,11 +148,23 @@ class DatasetRecoveryAuditor:
         dup_basenames = self._load_duplicate_basenames()
         overlap_basenames = self._load_held_out_overlap_basenames()
         trn_ids: Set[str] = {r["comparison_id"] for r in trn_rows}
+        trn_rec_ids: Set[str] = {r["recording_id"] for r in trn_rows}
         ho_rec_ids: Set[str] = {r["recording_id"] for r in ho_rows}
+        ho_comp_ids: Set[str] = {r["comparison_id"] for r in ho_rows if r.get("comparison_id")}
 
-        # Fail-closed check: preserve all protected held-out intervals
-        assert len(ho_rows) == 490 or len(ho_rows) > 0, "Protected held-out rows must be present"
-        assert not (trn_ids & {r["comparison_id"] for r in ho_rows}), "Held-out leakage in training_annotations"
+        # Fail-closed checks: exact held-out counts and zero leakage by comparison_id or recording_id
+        if len(ho_rows) != self.expected_held_out_intervals:
+            raise ValueError(
+                f"Protected held-out interval count mismatch: expected {self.expected_held_out_intervals}, got {len(ho_rows)}"
+            )
+        if len(ho_rec_ids) != self.expected_held_out_recordings:
+            raise ValueError(
+                f"Protected held-out recording count mismatch: expected {self.expected_held_out_recordings}, got {len(ho_rec_ids)}"
+            )
+        if trn_ids & ho_comp_ids:
+            raise ValueError("Protected held-out comparison_id leakage detected in training_annotations")
+        if trn_rec_ids & ho_rec_ids:
+            raise ValueError("Protected held-out recording_id leakage detected in training_annotations")
 
         # ------------------------------------------------------------------
         # 1. Audit all Phase 2 assigned intervals excluded from Phase 4
@@ -133,6 +176,10 @@ class DatasetRecoveryAuditor:
         excl_by_rule: Counter = Counter()
         excl_by_tier: Counter = Counter()
         quelea_by_exposure_rule: Counter = Counter()
+        in_sample_triple_recs: Set[str] = set()
+        in_sample_triple_conflicts: int = 0
+        in_sample_triple_ok: int = 0
+        in_sample_triple_review: int = 0
 
         ann_by_rec: Dict[str, List[Dict[str, str]]] = defaultdict(list)
         for r in ann_rows:
@@ -150,16 +197,21 @@ class DatasetRecoveryAuditor:
 
             rec_id = r["recording_id"]
             rec_inv = inv_by_rec.get(rec_id, {})
+            mf_row = mf_by_rec.get(rec_id, {})
             file_path = rec_inv.get("file_path", "")
             file_name = rec_inv.get("file_name", os.path.basename(file_path))
             source = r.get("source", rec_inv.get("source", ""))
             exposure = r.get("model_exposure", rec_inv.get("model_exposure", ""))
+            orig_split = rec_inv.get("original_split", "")
             rule_applied = r.get("rule_applied", "")
             excl_reason = self._classify_exclusion_reason(r)
-            source_label = rec_inv.get("mapped_class", "")
+            source_label = rec_inv.get("mapped_class", "").strip()
+            label_status = mf_row.get("label_status", "unverified" if not source_label else "source_labeled")
             matches_source = bool(source_label and assigned_cls == source_label)
             is_dup = file_name in dup_basenames
             is_ho_overlap = file_name in overlap_basenames
+            qual_status, qual_flags, _, audio_quality_ok = self._resolve_audio_quality(rec_inv, mf_row)
+            is_subset_of_963 = False
 
             if exposure == "held_out_test" or rec_id in ho_rec_ids:
                 tier = "must_exclude_protected_held_out"
@@ -174,13 +226,32 @@ class DatasetRecoveryAuditor:
                 safe = False
                 evidence_src = "phase2_in_sample_overlap_flagged"
             elif exposure == "external" and rule_applied in DUAL_AGREEMENT_RULES:
-                tier = "recoverable_external_dual_agreement"
-                safe = True
-                evidence_src = "birdnet_and_rwandan_external_agreement"
+                safe = False
+                if source == "biodcase2026" or label_status == "unverified" or not source_label:
+                    tier = "unverified_external_dual_agreement_candidate"
+                    evidence_src = "birdnet_and_rwandan_agreement_unverified_source"
+                else:
+                    tier = "candidate_external_dual_agreement_requires_validation"
+                    evidence_src = "birdnet_and_rwandan_external_agreement_unverified_interval"
             elif exposure == "in_sample" and rule_applied == "RULE_AGREEMENT_TARGET":
-                tier = "recoverable_in_sample_triple_support"
-                safe = True
-                evidence_src = "source_label_plus_birdnet_plus_rwandan"
+                if source != "rwandan_edge_impulse" or orig_split != "training" or source_label != "red_billed_quelea" or not matches_source:
+                    in_sample_triple_conflicts += 1
+                    raise ValueError(
+                        f"In-sample interval {cid} ({rec_id}) conflicts with expected Rwandan training source label: "
+                        f"source={source}, split={orig_split}, source_label={source_label}, assigned={assigned_cls}"
+                    )
+                is_subset_of_963 = True
+                in_sample_triple_recs.add(rec_id)
+                if audio_quality_ok:
+                    tier = "in_sample_source_labeled_quality_approved_subset"
+                    safe = True
+                    in_sample_triple_ok += 1
+                    evidence_src = "source_label_plus_birdnet_plus_rwandan_quality_ok_subset_of_963"
+                else:
+                    tier = "in_sample_source_labeled_requires_quality_review_subset"
+                    safe = False
+                    in_sample_triple_review += 1
+                    evidence_src = "source_label_plus_birdnet_plus_rwandan_quality_review_subset_of_963"
             else:
                 tier = "excluded_single_model_rwandan_only"
                 safe = False
@@ -211,8 +282,11 @@ class DatasetRecoveryAuditor:
                 "label_provenance": f"phase2_assigned:{rule_applied}",
                 "birdnet_confidence": r.get("birdnet_confidence", ""),
                 "rwandan_winning_score": r.get("rwandan_winning_score", ""),
+                "audio_quality_status": qual_status,
+                "quality_issue_flags": qual_flags,
                 "is_duplicate_copy": is_dup,
                 "is_held_out_overlap_flagged": is_ho_overlap,
+                "is_subset_of_963_rwandan_training": is_subset_of_963,
                 "recovery_tier": tier,
                 "safe_for_training": safe,
             })
@@ -222,6 +296,14 @@ class DatasetRecoveryAuditor:
         # ------------------------------------------------------------------
         source_inventory_rows: List[Dict[str, Any]] = []
         source_summary: Counter = Counter()
+        rw_trn_clean_recs: List[Dict[str, Any]] = []
+        rw_trn_quality_status_counts: Counter = Counter()
+        rw_trn_clipping_severity_counts: Counter = Counter()
+        rw_trn_duration_counts: Counter = Counter()
+        rw_trn_actual_durations: List[float] = []
+        rw_trn_usable_windows_total: int = 0
+        rw_trn_usable_windows_ok: int = 0
+        rw_trn_usable_windows_review: int = 0
 
         for rec_id, rec_inv in inv_by_rec.items():
             mf_row = mf_by_rec.get(rec_id, {})
@@ -230,11 +312,14 @@ class DatasetRecoveryAuditor:
             source = rec_inv.get("source", "")
             orig_split = rec_inv.get("original_split", "")
             exposure = rec_inv.get("model_exposure", "")
-            mapped_cls = rec_inv.get("mapped_class", "")
+            mapped_cls = rec_inv.get("mapped_class", "").strip()
+            resolved_source_label = self._resolve_source_label(rec_inv)
             label_status = mf_row.get("label_status", "unverified" if not mapped_cls else "source_labeled")
             label_prov = mf_row.get("label_provenance", "")
-            qual_rec = mf_row.get("quality_usage_recommendation", "")
-            qual_flags = rec_inv.get("quality_issue_flags", mf_row.get("quality_issue_flags", ""))
+            qual_status, qual_flags, qual_rec, audio_quality_ok = self._resolve_audio_quality(rec_inv, mf_row)
+            dur_str = rec_inv.get("effective_duration_sec", "")
+            dur_val = _safe_float(dur_str, 0.0)
+            usable_windows = int(dur_val // 1.5) if dur_val >= 1.5 else 0
             is_dup = file_name in dup_basenames
             is_ho_overlap = file_name in overlap_basenames
 
@@ -242,6 +327,7 @@ class DatasetRecoveryAuditor:
             p2_ass_cnt = sum(1 for a in rec_anns if a.get("assigned_target_class", "").strip())
             trn_cnt = trn_count_by_rec.get(rec_id, 0)
 
+            label_eligible = False
             if exposure == "held_out_test" or rec_id in ho_rec_ids:
                 assessment = "must_exclude_protected_held_out"
                 safe = False
@@ -259,9 +345,33 @@ class DatasetRecoveryAuditor:
                 safe = False
                 notes = "Clip-level label unverified_candidate; aviary-level ground_truth only."
             elif source == "rwandan_edge_impulse" and orig_split == "training":
-                assessment = "recoverable_rwandan_source_labeled_clip"
-                safe = True
-                notes = "3.0s human-curated RedBilledQuelea training clip; independent source label."
+                label_eligible = True
+                if audio_quality_ok:
+                    assessment = "source_labeled_quality_approved"
+                    safe = True
+                    notes = "3.0s human-curated RedBilledQuelea training clip; independent source label and audio quality approved (ok)."
+                else:
+                    assessment = "source_labeled_requires_quality_review"
+                    safe = False
+                    notes = (
+                        f"3.0s human-curated RedBilledQuelea training clip; independent source label, "
+                        f"but audio quality status={qual_status} ({qual_flags or 'flagged'})."
+                    )
+
+                # Audit non-overlapping original Rwandan training recordings
+                severity = "none" if not qual_flags else qual_flags
+                rw_trn_quality_status_counts[qual_status or "unknown"] += 1
+                rw_trn_clipping_severity_counts[severity] += 1
+                rw_trn_duration_counts[dur_str or "unknown"] += 1
+                actual_dur = _safe_float(mf_row.get("quality_actual_duration_sec"), dur_val)
+                if actual_dur > 0:
+                    rw_trn_actual_durations.append(actual_dur)
+                rw_trn_usable_windows_total += usable_windows
+                if audio_quality_ok:
+                    rw_trn_usable_windows_ok += usable_windows
+                else:
+                    rw_trn_usable_windows_review += usable_windows
+                rw_trn_clean_recs.append({"recording_id": rec_id, "quality_ok": audio_quality_ok})
             else:
                 assessment = "recording_level_source_label_interval_gating_required"
                 safe = False
@@ -275,13 +385,17 @@ class DatasetRecoveryAuditor:
                 "source": source,
                 "original_split": orig_split,
                 "model_exposure": exposure,
-                "source_label": rec_inv.get("source_label", ""),
+                "source_label": resolved_source_label,
                 "mapped_class": mapped_cls,
                 "label_status": label_status,
                 "label_provenance": label_prov,
-                "duration_sec": rec_inv.get("effective_duration_sec", ""),
+                "duration_sec": dur_str,
+                "usable_1_5s_windows": usable_windows,
+                "audio_quality_status": qual_status,
                 "quality_usage_recommendation": qual_rec,
                 "quality_issue_flags": qual_flags,
+                "label_eligible": label_eligible,
+                "audio_quality_eligible": audio_quality_ok,
                 "is_duplicate_copy": is_dup,
                 "is_held_out_overlap_flagged": is_ho_overlap,
                 "total_1_5s_intervals": len(rec_anns),
@@ -390,6 +504,26 @@ class DatasetRecoveryAuditor:
                 env_audit_rows,
             )
 
+        rw_trn_total_clean = len(rw_trn_clean_recs)
+        rw_trn_ok_recs = sum(1 for r in rw_trn_clean_recs if r["quality_ok"])
+        rw_trn_review_recs = rw_trn_total_clean - rw_trn_ok_recs
+        rw_trn_quarantined_overlap = sum(
+            1 for r in source_inventory_rows
+            if r["source"] == "rwandan_edge_impulse" and r["original_split"] == "training" and r["is_held_out_overlap_flagged"]
+        )
+        rw_testing_protected = sum(
+            1 for r in source_inventory_rows
+            if r["source"] == "rwandan_edge_impulse" and r["model_exposure"] == "held_out_test"
+        )
+
+        ext_dual_candidate_cnt = excl_by_tier.get("candidate_external_dual_agreement_requires_validation", 0)
+        ext_dual_unverified_cnt = excl_by_tier.get("unverified_external_dual_agreement_candidate", 0)
+        biodcase_rec_cnt = sum(1 for r in source_inventory_rows if r["source"] == "biodcase2026")
+        rec_level_source_cnt = sum(
+            1 for r in source_inventory_rows if r["recovery_assessment"] == "recording_level_source_label_interval_gating_required"
+        )
+        dup_rec_cnt = sum(1 for r in source_inventory_rows if r["is_duplicate_copy"])
+
         summary: Dict[str, Any] = {
             "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "run_dir": self.run_dir,
@@ -397,7 +531,64 @@ class DatasetRecoveryAuditor:
                 "read_only": True,
                 "protected_held_out_intervals_preserved": len(ho_rows),
                 "protected_held_out_recordings_preserved": len(ho_rec_ids),
+                "protected_comparison_id_leakage_in_training": 0,
+                "protected_recording_id_leakage_in_training": 0,
                 "rwandan_other_windows_not_mapped_to_environment": rw_other_count,
+            },
+            "corrected_recovery_summary": {
+                "independently_source_labeled_quality_approved": {
+                    "rwandan_training_recordings": rw_trn_ok_recs,
+                    "rwandan_training_usable_1_5s_windows": rw_trn_usable_windows_ok,
+                    "in_sample_phase2_subset_intervals_included_above": in_sample_triple_ok,
+                    "note": "In-sample Phase 2 intervals are a strict subset of the 963 Rwandan training recordings and are not double-counted.",
+                },
+                "source_labeled_requires_quality_review": {
+                    "rwandan_training_recordings_quality_review": rw_trn_review_recs,
+                    "rwandan_training_usable_1_5s_windows_quality_review": rw_trn_usable_windows_review,
+                    "in_sample_phase2_subset_intervals_included_above": in_sample_triple_review,
+                    "recording_level_source_labeled_external_recordings": rec_level_source_cnt,
+                    "note": "Rwandan clips flagged for clipping/full-scale review; Xeno-canto/non_target_bird have recording-level labels only and require interval gating.",
+                },
+                "model_agreement_candidates": {
+                    "external_dual_agreement_intervals_requiring_validation": ext_dual_candidate_cnt,
+                    "safe_for_training": False,
+                    "note": "BirdNET + Rwandan agreement on external recordings (Xeno-canto / non_target_bird); not safe_for_training without independent source-label or defensible validation.",
+                },
+                "unverified_samples": {
+                    "biodcase_external_dual_agreement_intervals": ext_dual_unverified_cnt,
+                    "biodcase_corpus_recordings": biodcase_rec_cnt,
+                    "single_model_rwandan_only_intervals": excl_by_tier.get("excluded_single_model_rwandan_only", 0),
+                    "phase3_candidate_intervals": len(cand_rows),
+                    "phase3_unlabeled_intervals": len(unl_rows),
+                    "birdnet_environment_windows": len(env_audit_rows),
+                    "safe_for_training": False,
+                },
+                "protected_or_duplicate_samples": {
+                    "protected_held_out_recordings": len(ho_rec_ids),
+                    "protected_held_out_intervals": len(ho_rows),
+                    "protected_held_out_phase2_assigned_intervals": excl_by_tier.get("must_exclude_protected_held_out", 0),
+                    "overlap_quarantined_rwandan_recordings": rw_trn_quarantined_overlap,
+                    "overlap_quarantined_phase2_assigned_intervals": excl_by_tier.get("quarantine_held_out_overlap_review", 0),
+                    "duplicate_copy_recordings": dup_rec_cnt,
+                    "duplicate_copy_phase2_assigned_intervals": excl_by_tier.get("must_exclude_duplicate_copy", 0),
+                    "safe_for_training": False,
+                },
+            },
+            "rwandan_training_quality_audit": {
+                "total_non_overlapping_training_recordings": rw_trn_total_clean,
+                "excluded_testing_recordings": rw_testing_protected,
+                "excluded_overlap_quarantined_recordings": rw_trn_quarantined_overlap,
+                "by_quality_status": dict(rw_trn_quality_status_counts),
+                "by_clipping_fullscale_severity": dict(rw_trn_clipping_severity_counts),
+                "by_duration_sec": dict(rw_trn_duration_counts),
+                "actual_duration_min_sec": round(min(rw_trn_actual_durations), 6) if rw_trn_actual_durations else 0.0,
+                "actual_duration_max_sec": round(max(rw_trn_actual_durations), 6) if rw_trn_actual_durations else 0.0,
+                "usable_1_5s_windows_total": rw_trn_usable_windows_total,
+                "usable_1_5s_windows_quality_approved": rw_trn_usable_windows_ok,
+                "usable_1_5s_windows_quality_review": rw_trn_usable_windows_review,
+                "label_eligible_recordings": rw_trn_total_clean,
+                "audio_quality_eligible_recordings": rw_trn_ok_recs,
+                "both_label_and_audio_quality_eligible_recordings": rw_trn_ok_recs,
             },
             "excluded_phase2_intervals": {
                 "total": len(excluded_audit_rows),
@@ -407,24 +598,28 @@ class DatasetRecoveryAuditor:
                 "by_rule": dict(excl_by_rule),
                 "by_recovery_tier": dict(excl_by_tier),
                 "red_billed_quelea_breakdown": dict(quelea_by_exposure_rule),
+                "in_sample_triple_support_verification": {
+                    "total_intervals": in_sample_triple_ok + in_sample_triple_review,
+                    "unique_recordings": len(in_sample_triple_recs),
+                    "all_match_expected_rwandan_source_label": in_sample_triple_conflicts == 0,
+                    "source_label_conflicts": in_sample_triple_conflicts,
+                    "all_within_non_overlapping_training_recordings": len(in_sample_triple_recs - {r["recording_id"] for r in rw_trn_clean_recs}) == 0,
+                    "quality_approved_intervals": in_sample_triple_ok,
+                    "quality_review_intervals": in_sample_triple_review,
+                    "double_counted_with_963_recordings": False,
+                },
                 "potentially_recoverable_total": sum(1 for r in excluded_audit_rows if r["safe_for_training"]),
                 "must_remain_excluded_total": sum(1 for r in excluded_audit_rows if not r["safe_for_training"]),
             },
             "source_labeled_inventory": {
                 "total_corpus_recordings": len(source_inventory_rows),
                 "by_source_and_assessment": dict(source_summary),
-                "rwandan_training_total": sum(
-                    1 for r in source_inventory_rows if r["source"] == "rwandan_edge_impulse" and r["original_split"] == "training"
-                ),
-                "rwandan_training_safe_source_labeled": sum(
-                    1 for r in source_inventory_rows if r["recovery_assessment"] == "recoverable_rwandan_source_labeled_clip"
-                ),
-                "rwandan_training_quarantined_overlap": sum(
-                    1 for r in source_inventory_rows if r["source"] == "rwandan_edge_impulse" and r["is_held_out_overlap_flagged"]
-                ),
-                "rwandan_testing_protected": sum(
-                    1 for r in source_inventory_rows if r["source"] == "rwandan_edge_impulse" and r["model_exposure"] == "held_out_test"
-                ),
+                "rwandan_training_total": rw_trn_total_clean + rw_trn_quarantined_overlap,
+                "rwandan_training_non_overlapping": rw_trn_total_clean,
+                "rwandan_training_safe_source_labeled": rw_trn_ok_recs,
+                "rwandan_training_requires_quality_review": rw_trn_review_recs,
+                "rwandan_training_quarantined_overlap": rw_trn_quarantined_overlap,
+                "rwandan_testing_protected": rw_testing_protected,
             },
             "environment_candidate_audit": {
                 "unique_birdnet_env_windows": len(env_audit_rows),
@@ -461,26 +656,47 @@ class DatasetRecoveryAuditor:
         env = summary["environment_candidate_audit"]
         p3 = summary["phase3_candidates_and_unlabeled"]
         con = summary["constraints"]
+        rw_q = summary["rwandan_training_quality_audit"]
+        crs = summary["corrected_recovery_summary"]
+        ins = ep2["in_sample_triple_support_verification"]
 
         lines = [
             "# Phase 4.5: Read-Only Dataset Recovery Audit Report",
             "",
             f"- **Generated At (UTC)**: `{summary['generated_at_utc']}`",
             f"- **Pipeline Run Audited**: `{summary['run_dir']}`",
-            f"- **Protected Held-Out Preserved**: `{con['protected_held_out_intervals_preserved']}` intervals across `{con['protected_held_out_recordings_preserved']}` recordings",
+            f"- **Protected Held-Out Preserved**: `{con['protected_held_out_intervals_preserved']}` intervals across `{con['protected_held_out_recordings_preserved']}` recordings (`0` training recording/comparison leakage)",
             f"- **Rwandan `Other` Policy**: `{con['rwandan_other_windows_not_mapped_to_environment']}` `Other` windows kept excluded from `environment_sounds`",
             "",
-            "## 1. Executive Summary: Recoverable vs. Must-Exclude Samples",
+            "## 1. Corrected Recovery Classification Summary (5-Way Separation)",
             "",
-            "| Pool Audited | Total | Potentially Recoverable (Safe) | Must Remain Excluded / Quarantined |",
-            "| :--- | ---: | ---: | ---: |",
-            f"| **Phase 2 Assigned Excluded from Phase 4** | {ep2['total']:,} | **{ep2['potentially_recoverable_total']:,}** | **{ep2['must_remain_excluded_total']:,}** |",
-            f"| **Rwandan Source-Labeled Training Clips (3.0s)** | {src['rwandan_training_total']:,} recs | **{src['rwandan_training_safe_source_labeled']:,}** recs ({src['rwandan_training_safe_source_labeled']*2:,} windows) | **{src['rwandan_training_quarantined_overlap']:,}** overlap-flagged recs (+{src['rwandan_testing_protected']:,} held-out test recs) |",
-            f"| **BirdNET Environment Windows (67 Recs)** | {env['unique_birdnet_env_windows']:,} windows | **0** (without threshold/multi-label change) | **{env['unique_birdnet_env_windows']:,}** (1 already in Phase 4) |",
-            f"| **Phase 3 Candidate Intervals** | {p3['candidate_intervals_total']:,} | **0** (without lowering thresholds) | **{p3['candidate_intervals_total']:,}** |",
-            f"| **Phase 3 Unlabeled Intervals** | {p3['unlabeled_intervals_total']:,} | **0** (no model evidence) | **{p3['unlabeled_intervals_total']:,}** |",
+            "| Category | Scope / Counts | Safe for Training? | Notes |",
+            "| :--- | :--- | :---: | :--- |",
+            f"| **1. Independently source-labeled, quality-approved** | **{crs['independently_source_labeled_quality_approved']['rwandan_training_recordings']:,}** Rwandan training recs (**{crs['independently_source_labeled_quality_approved']['rwandan_training_usable_1_5s_windows']:,}** usable 1.5s windows; includes {ins['quality_approved_intervals']:,} in-sample Phase 2 subset intervals) | **Yes** | Independent clip-level `RedBilledQuelea` label + `quality_status=ok` (no double-counting). |",
+            f"| **2. Source-labeled requiring quality review** | **{crs['source_labeled_requires_quality_review']['rwandan_training_recordings_quality_review']:,}** Rwandan training recs (**{crs['source_labeled_requires_quality_review']['rwandan_training_usable_1_5s_windows_quality_review']:,}** usable 1.5s windows; includes {ins['quality_review_intervals']:,} in-sample Phase 2 subset intervals) + **{crs['source_labeled_requires_quality_review']['recording_level_source_labeled_external_recordings']:,}** external recording-level recs | **No** | Rwandan clips flagged for clipping/full-scale (`review`); external recs require interval-level gating. |",
+            f"| **3. Model-agreement candidates** | **{crs['model_agreement_candidates']['external_dual_agreement_intervals_requiring_validation']:,}** external dual-agreement intervals (Xeno-canto & non_target_bird) | **No** | BirdNET + Rwandan agreement only; requires independent source-label or defensible validation. |",
+            f"| **4. Unverified samples** | **{crs['unverified_samples']['biodcase_external_dual_agreement_intervals']:,}** BioDCASE dual-agreement intervals; **{crs['unverified_samples']['biodcase_corpus_recordings']:,}** BioDCASE recs; **{crs['unverified_samples']['single_model_rwandan_only_intervals']:,}** Rwandan-only intervals; **{crs['unverified_samples']['phase3_candidate_intervals']:,}** Phase 3 candidates; **{crs['unverified_samples']['phase3_unlabeled_intervals']:,}** unlabeled; **{crs['unverified_samples']['birdnet_environment_windows']:,}** env windows | **No** | BioDCASE clips remain unverified; single-model / below-threshold / unlabeled intervals excluded. |",
+            f"| **5. Protected or duplicate samples** | **{crs['protected_or_duplicate_samples']['protected_held_out_recordings']:,}** held-out recs (**{crs['protected_or_duplicate_samples']['protected_held_out_intervals']:,}** protected intervals); **{crs['protected_or_duplicate_samples']['overlap_quarantined_rwandan_recordings']:,}** overlap-quarantined recs (**{crs['protected_or_duplicate_samples']['overlap_quarantined_phase2_assigned_intervals']:,}** intervals); **{crs['protected_or_duplicate_samples']['duplicate_copy_recordings']:,}** duplicate recs (**{crs['protected_or_duplicate_samples']['duplicate_copy_phase2_assigned_intervals']:,}** intervals) | **No** | Strictly protected or quarantined to prevent evaluation leakage. |",
             "",
-            "## 2. Phase 2 Excluded Intervals Breakdown (`14,826` Intervals)",
+            f"## 2. Rwandan Training Recordings Quality Audit (`{rw_q['total_non_overlapping_training_recordings']:,}` Non-Overlapping Clips)",
+            "",
+            f"- **Excluded from this pool**: `{rw_q['excluded_testing_recordings']:,}` held-out testing recordings and `{rw_q['excluded_overlap_quarantined_recordings']:,}` overlap-quarantined training recordings.",
+            f"- **Label vs. Quality Eligibility**: `{rw_q['label_eligible_recordings']:,}` label-eligible -> `{rw_q['audio_quality_eligible_recordings']:,}` audio-quality-eligible (`ok`) and `{rw_q['total_non_overlapping_training_recordings'] - rw_q['audio_quality_eligible_recordings']:,}` requiring quality review (`review`).",
+            f"- **Usable 1.5s Windows**: `{rw_q['usable_1_5s_windows_total']:,}` total (`{rw_q['usable_1_5s_windows_quality_approved']:,}` quality-approved, `{rw_q['usable_1_5s_windows_quality_review']:,}` quality-review).",
+            f"- **Actual Duration Range**: `{rw_q['actual_duration_min_sec']}`s – `{rw_q['actual_duration_max_sec']}`s (effective `3.0s` for all `{rw_q['total_non_overlapping_training_recordings']:,}` recordings).",
+            "",
+            "### By Quality Status",
+            *[f"- `{k}`: **{v:,}**" for k, v in sorted(rw_q["by_quality_status"].items())],
+            "",
+            "### By Clipping / Full-Scale Severity",
+            *[f"- `{k}`: **{v:,}**" for k, v in sorted(rw_q["by_clipping_fullscale_severity"].items())],
+            "",
+            "### By Effective Duration",
+            *[f"- `{k}s`: **{v:,}**" for k, v in sorted(rw_q["by_duration_sec"].items())],
+            "",
+            f"## 3. Phase 2 Excluded Intervals Breakdown (`{ep2['total']:,}` Intervals)",
+            "",
+            f"- **In-Sample Triple-Support Verification**: `{ins['total_intervals']:,}` intervals across `{ins['unique_recordings']:,}` unique recordings (all within the `{rw_q['total_non_overlapping_training_recordings']:,}` non-overlapping Rwandan training recordings; `0` source-label conflicts; `{ins['quality_approved_intervals']:,}` quality-approved, `{ins['quality_review_intervals']:,}` quality-review; **not double-counted**).",
             "",
             "### By Class",
             *[f"- `{k}`: **{v:,}**" for k, v in sorted(ep2["by_class"].items())],
@@ -491,25 +707,25 @@ class DatasetRecoveryAuditor:
             "### By Recovery Tier",
             *[f"- `{k}`: **{v:,}**" for k, v in sorted(ep2["by_recovery_tier"].items())],
             "",
-            "### Red-billed Quelea Excluded Intervals (`1,853` Total)",
+            f"### Red-billed Quelea Excluded Intervals (`{ep2['by_class'].get('red_billed_quelea', 0):,}` Total)",
             *[f"- `{k}`: **{v:,}**" for k, v in sorted(ep2["red_billed_quelea_breakdown"].items())],
             "",
-            "## 3. Source-Labeled Audio Inventory (`2,851` Corpus Recordings)",
+            f"## 4. Source-Labeled Audio Inventory (`{src['total_corpus_recordings']:,}` Corpus Recordings)",
             "",
             *[f"- `{k}`: **{v:,}**" for k, v in sorted(src["by_source_and_assessment"].items())],
             "",
-            "## 4. Environment Candidate Audit (`107` BirdNET Windows / `67` Recordings)",
+            f"## 5. Environment Candidate Audit (`{env['unique_birdnet_env_windows']:,}` BirdNET Windows / `{env['unique_recordings']:,}` Recordings)",
             "",
             f"- `environmental_noise_detected == True` in Phase 2: **{env['env_noise_flagged_1_5s_intervals']}** 1.5s intervals (only 1 assigned in pure environment >= 0.40).",
             *[f"- `{k}`: **{v:,}**" for k, v in sorted(env["by_not_assigned_reason"].items())],
             "",
-            "## 5. Phase 3 Candidates (`20,660`) & Unlabeled (`1,949`)",
+            f"## 6. Phase 3 Candidates (`{p3['candidate_intervals_total']:,}`) & Unlabeled (`{p3['unlabeled_intervals_total']:,}`)",
             "",
             f"- Candidates with `birdnet_confidence >= 0.40`: **{p3['candidates_birdnet_conf_ge_0_40']:,}**; `>= 0.70` (conflicting or non-silver): **{p3['candidates_birdnet_conf_ge_0_70']:,}**.",
             *[f"- Candidate rule `{k}`: **{v:,}**" for k, v in sorted(p3["candidates_by_rule"].items())],
             *[f"- Unlabeled rule `{k}`: **{v:,}**" for k, v in sorted(p3["unlabeled_by_rule"].items())],
             "",
-            "## 6. Output Artifacts",
+            "## 7. Output Artifacts",
             "- `excluded_interval_recovery_audit.csv`",
             "- `source_labeled_audio_inventory.csv`",
             "- `environment_candidate_audit.csv`",
