@@ -1,0 +1,118 @@
+{
+  "generated_at_utc": "2026-12-07T11:41:39.785760+00:00",
+  "run_dir": "annotation_pipeline/runs/run_full_production_002_repaired",
+  "constraints": {
+    "read_only": true,
+    "protected_held_out_intervals_preserved": 490,
+    "protected_held_out_recordings_preserved": 245,
+    "rwandan_other_windows_not_mapped_to_environment": 8851
+  },
+  "excluded_phase2_intervals": {
+    "total": 14826,
+    "by_class": {
+      "non_target_bird": 11925,
+      "red_billed_quelea": 1853,
+      "common_bulbul": 381,
+      "village_weaver": 667
+    },
+    "by_source": {
+      "biodcase2026": 74,
+      "xeno_canto": 2237,
+      "non_target_bird": 10752,
+      "rwandan_edge_impulse": 1763
+    },
+    "by_exclusion_reason": {
+      "excluded_external_rwandan_dependent": 13063,
+      "excluded_held_out_test": 346,
+      "excluded_in_sample_rwandan_dependent": 1417
+    },
+    "by_rule": {
+      "RULE_AGREEMENT_NONTARGET": 11894,
+      "RULE_AGREEMENT_TARGET": 2748,
+      "RULE_MIXED_SCENE_NONTARGET_AGREEMENT": 9,
+      "RULE_SINGLE_MODEL_BIRDNET_STRONG": 4,
+      "RULE_SINGLE_MODEL_RWANDAN_STRONG": 148,
+      "RULE_SINGLE_MODEL_RWANDAN_NONTARGET_STRONG": 21,
+      "RULE_SINGLE_MODEL_BIRDNET_NONTARGET_STRONG": 1,
+      "RULE_MIXED_SCENE_RWANDAN_BIRD_STRONG": 1
+    },
+    "by_recovery_tier": {
+      "recoverable_external_dual_agreement": 13035,
+      "must_exclude_duplicate_copy": 28,
+      "must_exclude_protected_held_out": 346,
+      "recoverable_in_sample_triple_support": 1242,
+      "quarantine_held_out_overlap_review": 49,
+      "excluded_single_model_rwandan_only": 126
+    },
+    "red_billed_quelea_breakdown": {
+      "external|RULE_AGREEMENT_TARGET|recoverable_external_dual_agreement": 133,
+      "held_out_test|RULE_AGREEMENT_TARGET|must_exclude_protected_held_out": 295,
+      "held_out_test|RULE_SINGLE_MODEL_BIRDNET_STRONG|must_exclude_protected_held_out": 4,
+      "held_out_test|RULE_SINGLE_MODEL_RWANDAN_STRONG|must_exclude_protected_held_out": 31,
+      "in_sample|RULE_AGREEMENT_TARGET|recoverable_in_sample_triple_support": 1242,
+      "in_sample|RULE_AGREEMENT_TARGET|quarantine_held_out_overlap_review": 43,
+      "in_sample|RULE_SINGLE_MODEL_RWANDAN_STRONG|excluded_single_model_rwandan_only": 100,
+      "in_sample|RULE_SINGLE_MODEL_RWANDAN_STRONG|quarantine_held_out_overlap_review": 5
+    },
+    "potentially_recoverable_total": 14277,
+    "must_remain_excluded_total": 549
+  },
+  "source_labeled_inventory": {
+    "total_corpus_recordings": 2851,
+    "by_source_and_assessment": {
+      "biodcase2026|unverified_aviary_level_only": 200,
+      "xeno_canto|recording_level_source_label_interval_gating_required": 545,
+      "non_target_bird|recording_level_source_label_interval_gating_required": 865,
+      "non_target_bird|must_exclude_duplicate_copy": 4,
+      "rwandan_edge_impulse|must_exclude_protected_held_out": 245,
+      "rwandan_edge_impulse|recoverable_rwandan_source_labeled_clip": 963,
+      "rwandan_edge_impulse|quarantine_held_out_overlap_review": 29
+    },
+    "rwandan_training_total": 992,
+    "rwandan_training_safe_source_labeled": 963,
+    "rwandan_training_quarantined_overlap": 29,
+    "rwandan_testing_protected": 245
+  },
+  "environment_candidate_audit": {
+    "unique_birdnet_env_windows": 107,
+    "unique_recordings": 67,
+    "by_not_assigned_reason": {
+      "below_0_15_environmental_flag_threshold": 68,
+      "mixed_bird_and_environment_bird_precedence": 32,
+      "pure_environment_below_0_40_threshold": 6,
+      "assigned_pure_environment_above_0_40": 1
+    },
+    "env_noise_flagged_1_5s_intervals": 78,
+    "recoverable_pure_environment_without_threshold_change": 0
+  },
+  "phase3_candidates_and_unlabeled": {
+    "candidate_intervals_total": 20660,
+    "candidates_by_rule": {
+      "external_birdnet_below_threshold_candidate": 20113,
+      "in_sample_unconfirmed_candidate": 255,
+      "rwandan_source_model_disagreement_candidate": 268,
+      "external_birdnet_candidate_conflict": 20,
+      "rwandan_source_birdnet_candidate_conflict": 4
+    },
+    "candidates_by_source": {
+      "xeno_canto": 9576,
+      "non_target_bird": 10246,
+      "rwandan_edge_impulse": 527,
+      "biodcase2026": 311
+    },
+    "candidates_birdnet_conf_ge_0_40": 2908,
+    "candidates_birdnet_conf_ge_0_70": 113,
+    "unlabeled_intervals_total": 1949,
+    "unlabeled_by_rule": {
+      "external_no_birdnet_evidence": 1948,
+      "in_sample_no_evidence": 1
+    },
+    "unlabeled_by_source": {
+      "xeno_canto": 702,
+      "non_target_bird": 1238,
+      "biodcase2026": 8,
+      "rwandan_edge_impulse": 1
+    },
+    "recoverable_without_lowering_thresholds": 0
+  }
+}

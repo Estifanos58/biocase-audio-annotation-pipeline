@@ -1,0 +1,282 @@
+import csv
+import json
+import os
+import tempfile
+import unittest
+
+from annotation_pipeline.src.pseudo_labeling.recovery_auditor import DatasetRecoveryAuditor
+
+
+def _write_csv(path, rows):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fieldnames = list(rows[0].keys())
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fieldnames)
+        w.writeheader()
+        w.writerows(rows)
+
+
+class TestDatasetRecoveryAuditor(unittest.TestCase):
+    def _build_fixture_run(self, root):
+        run_dir = os.path.join(root, "run")
+        _write_csv(
+            os.path.join(run_dir, "inventory/inventory.csv"),
+            [
+                {
+                    "recording_id": "rec_ext_1",
+                    "file_path": "/audio/xc_quelea.mp3",
+                    "file_name": "xc_quelea.mp3",
+                    "source": "xeno_canto",
+                    "original_split": "not_applicable",
+                    "model_exposure": "external",
+                    "source_label": "red_billed_quelea",
+                    "mapped_class": "red_billed_quelea",
+                    "effective_duration_sec": "10.0",
+                    "quality_issue_flags": "",
+                },
+                {
+                    "recording_id": "rec_dup_1",
+                    "file_path": "/audio/dup_waxbill.mp3",
+                    "file_name": "dup_waxbill.mp3",
+                    "source": "non_target_bird",
+                    "original_split": "unknown",
+                    "model_exposure": "external",
+                    "source_label": "non_target_bird",
+                    "mapped_class": "non_target_bird",
+                    "effective_duration_sec": "10.0",
+                    "quality_issue_flags": "",
+                },
+                {
+                    "recording_id": "rec_rw_trn",
+                    "file_path": "/audio/rw_trn_ok.wav",
+                    "file_name": "rw_trn_ok.wav",
+                    "source": "rwandan_edge_impulse",
+                    "original_split": "training",
+                    "model_exposure": "in_sample",
+                    "source_label": "RedBilledQuelea",
+                    "mapped_class": "red_billed_quelea",
+                    "effective_duration_sec": "3.0",
+                    "quality_issue_flags": "",
+                },
+                {
+                    "recording_id": "rec_rw_ov",
+                    "file_path": "/audio/rw_trn_ov.wav",
+                    "file_name": "rw_trn_ov.wav",
+                    "source": "rwandan_edge_impulse",
+                    "original_split": "training",
+                    "model_exposure": "in_sample",
+                    "source_label": "RedBilledQuelea",
+                    "mapped_class": "red_billed_quelea",
+                    "effective_duration_sec": "3.0",
+                    "quality_issue_flags": "",
+                },
+                {
+                    "recording_id": "rec_rw_ho",
+                    "file_path": "/audio/rw_tst_ho.wav",
+                    "file_name": "rw_tst_ho.wav",
+                    "source": "rwandan_edge_impulse",
+                    "original_split": "testing",
+                    "model_exposure": "held_out_test",
+                    "source_label": "RedBilledQuelea",
+                    "mapped_class": "red_billed_quelea",
+                    "effective_duration_sec": "3.0",
+                    "quality_issue_flags": "",
+                },
+                {
+                    "recording_id": "rec_bio_1",
+                    "file_path": "/audio/bio_1.wav",
+                    "file_name": "bio_1.wav",
+                    "source": "biodcase2026",
+                    "original_split": "not_applicable",
+                    "model_exposure": "external",
+                    "source_label": "",
+                    "mapped_class": "",
+                    "effective_duration_sec": "2.75",
+                    "quality_issue_flags": "",
+                },
+            ],
+        )
+
+        _write_csv(
+            os.path.join(run_dir, "final/automated_annotations.csv"),
+            [
+                {
+                    "recording_id": "rec_ext_1",
+                    "comparison_id": "c_ext_agree",
+                    "interval_start_sec": "0.0",
+                    "interval_end_sec": "1.5",
+                    "assigned_target_class": "red_billed_quelea",
+                    "rule_applied": "RULE_AGREEMENT_TARGET",
+                    "model_exposure": "external",
+                    "source": "xeno_canto",
+                    "birdnet_confidence": "0.65",
+                    "birdnet_mapped_class": "red_billed_quelea",
+                    "rwandan_winning_score": "0.80",
+                    "acoustic_scene_type": "pure_bird",
+                    "environmental_noise_detected": "False",
+                },
+                {
+                    "recording_id": "rec_dup_1",
+                    "comparison_id": "c_dup_agree",
+                    "interval_start_sec": "0.0",
+                    "interval_end_sec": "1.5",
+                    "assigned_target_class": "non_target_bird",
+                    "rule_applied": "RULE_AGREEMENT_NONTARGET",
+                    "model_exposure": "external",
+                    "source": "non_target_bird",
+                    "birdnet_confidence": "0.85",
+                    "birdnet_mapped_class": "non_target_bird",
+                    "rwandan_winning_score": "0.90",
+                    "acoustic_scene_type": "pure_bird",
+                    "environmental_noise_detected": "False",
+                },
+                {
+                    "recording_id": "rec_rw_trn",
+                    "comparison_id": "c_rw_trn_agree",
+                    "interval_start_sec": "0.0",
+                    "interval_end_sec": "1.5",
+                    "assigned_target_class": "red_billed_quelea",
+                    "rule_applied": "RULE_AGREEMENT_TARGET",
+                    "model_exposure": "in_sample",
+                    "source": "rwandan_edge_impulse",
+                    "birdnet_confidence": "0.72",
+                    "birdnet_mapped_class": "red_billed_quelea",
+                    "rwandan_winning_score": "0.95",
+                    "acoustic_scene_type": "pure_bird",
+                    "environmental_noise_detected": "False",
+                },
+                {
+                    "recording_id": "rec_rw_ov",
+                    "comparison_id": "c_rw_ov_agree",
+                    "interval_start_sec": "0.0",
+                    "interval_end_sec": "1.5",
+                    "assigned_target_class": "red_billed_quelea",
+                    "rule_applied": "RULE_AGREEMENT_TARGET",
+                    "model_exposure": "in_sample",
+                    "source": "rwandan_edge_impulse",
+                    "birdnet_confidence": "0.72",
+                    "birdnet_mapped_class": "red_billed_quelea",
+                    "rwandan_winning_score": "0.95",
+                    "acoustic_scene_type": "pure_bird",
+                    "environmental_noise_detected": "False",
+                },
+                {
+                    "recording_id": "rec_rw_ho",
+                    "comparison_id": "c_rw_ho_agree",
+                    "interval_start_sec": "0.0",
+                    "interval_end_sec": "1.5",
+                    "assigned_target_class": "red_billed_quelea",
+                    "rule_applied": "RULE_AGREEMENT_TARGET",
+                    "model_exposure": "held_out_test",
+                    "source": "rwandan_edge_impulse",
+                    "birdnet_confidence": "0.75",
+                    "birdnet_mapped_class": "red_billed_quelea",
+                    "rwandan_winning_score": "0.96",
+                    "acoustic_scene_type": "pure_bird",
+                    "environmental_noise_detected": "False",
+                },
+                {
+                    "recording_id": "rec_bio_1",
+                    "comparison_id": "c_bio_env_mixed",
+                    "interval_start_sec": "0.0",
+                    "interval_end_sec": "1.5",
+                    "assigned_target_class": "",
+                    "rule_applied": "RULE_MIXED_SCENE_AMBIGUOUS_BIRD",
+                    "model_exposure": "external",
+                    "source": "biodcase2026",
+                    "birdnet_confidence": "0.42",
+                    "birdnet_mapped_class": "environment_sounds",
+                    "rwandan_winning_score": "0.55",
+                    "acoustic_scene_type": "mixed_bird_and_environment",
+                    "environmental_noise_detected": "True",
+                },
+            ],
+        )
+
+        _write_csv(
+            os.path.join(run_dir, "final/pseudo_labeling/training_annotations.csv"),
+            [{"recording_id": "rec_other", "comparison_id": "c_already_trained"}],
+        )
+        _write_csv(
+            os.path.join(run_dir, "final/pseudo_labeling/protected_held_out.csv"),
+            [{"recording_id": "rec_rw_ho", "comparison_id": "c_rw_ho_agree", "model_exposure": "held_out_test"}],
+        )
+        _write_csv(
+            os.path.join(run_dir, "final/pseudo_labeling/candidate_annotations.csv"),
+            [{"recording_id": "rec_bio_1", "decision_rule": "external_birdnet_below_threshold_candidate", "source": "biodcase2026", "birdnet_confidence": "0.35"}],
+        )
+        _write_csv(
+            os.path.join(run_dir, "final/pseudo_labeling/unlabeled_intervals.csv"),
+            [{"recording_id": "rec_bio_1", "decision_rule": "external_no_birdnet_evidence", "source": "biodcase2026"}],
+        )
+        _write_csv(
+            os.path.join(run_dir, "birdnet/birdnet_predictions.csv"),
+            [
+                {
+                    "recording_id": "rec_bio_1",
+                    "start_sec": "0.0",
+                    "end_sec": "2.75",
+                    "scientific_name": "Engine",
+                    "common_name": "Engine",
+                    "confidence": "0.42",
+                    "mapped_target_class": "environment_sounds",
+                    "detection_status": "detected",
+                }
+            ],
+        )
+        _write_csv(
+            os.path.join(run_dir, "rwandan/rwandan_model_predictions.csv"),
+            [{"recording_id": "rec_bio_1", "winning_class": "Other", "mapped_target_class": ""}],
+        )
+
+        dup_path = os.path.join(root, "decoded_dups.csv")
+        _write_csv(dup_path, [{"source_a": "orig.mp3", "source_b": "non_target_bird\\dup_waxbill.mp3"}])
+
+        ver_path = os.path.join(root, "ver_manifest.csv")
+        _write_csv(
+            ver_path,
+            [{"category": "rwanda_train_test", "source_a": "rwandan_testing\\rw_tst_ho.wav", "source_b": "rwandan_training\\rw_trn_ov.wav"}],
+        )
+        return run_dir, dup_path, ver_path
+
+    def test_recovery_audit_safety_and_outputs(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            run_dir, dup_path, ver_path = self._build_fixture_run(tmpdir)
+            out_dir = os.path.join(tmpdir, "out")
+            os.makedirs(out_dir, exist_ok=True)
+
+            auditor = DatasetRecoveryAuditor(
+                run_dir=run_dir,
+                master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
+                decoded_duplicates_path=dup_path,
+                verification_manifest_path=ver_path,
+            )
+            summary = auditor.run_audit(output_dir=out_dir)
+
+            self.assertEqual(summary["excluded_phase2_intervals"]["total"], 5)
+            self.assertEqual(summary["excluded_phase2_intervals"]["potentially_recoverable_total"], 2)
+            self.assertEqual(summary["excluded_phase2_intervals"]["must_remain_excluded_total"], 3)
+            self.assertEqual(summary["constraints"]["rwandan_other_windows_not_mapped_to_environment"], 1)
+            self.assertEqual(summary["environment_candidate_audit"]["unique_birdnet_env_windows"], 1)
+
+            for fname in [
+                "excluded_interval_recovery_audit.csv",
+                "source_labeled_audio_inventory.csv",
+                "environment_candidate_audit.csv",
+                "dataset_recovery_summary.json",
+                "dataset_recovery_report.md",
+            ]:
+                self.assertTrue(os.path.exists(os.path.join(out_dir, fname)), f"Missing {fname}")
+
+            with open(os.path.join(out_dir, "excluded_interval_recovery_audit.csv"), encoding="utf-8") as f:
+                tiers = {r["comparison_id"]: (r["recovery_tier"], r["safe_for_training"]) for r in csv.DictReader(f)}
+
+            self.assertEqual(tiers["c_ext_agree"], ("recoverable_external_dual_agreement", "True"))
+            self.assertEqual(tiers["c_rw_trn_agree"], ("recoverable_in_sample_triple_support", "True"))
+            self.assertEqual(tiers["c_dup_agree"], ("must_exclude_duplicate_copy", "False"))
+            self.assertEqual(tiers["c_rw_ov_agree"], ("quarantine_held_out_overlap_review", "False"))
+            self.assertEqual(tiers["c_rw_ho_agree"], ("must_exclude_protected_held_out", "False"))
+
+
+if __name__ == "__main__":
+    unittest.main()
