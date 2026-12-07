@@ -1,6 +1,6 @@
 # Phase 4.5: Read-Only Dataset Recovery Audit Report
 
-- **Generated At (UTC)**: `2026-12-07T13:53:42.871799+00:00`
+- **Generated At (UTC)**: `2026-12-07T14:01:05.867868+00:00`
 - **Pipeline Run Audited**: `annotation_pipeline/runs/run_full_production_002_repaired`
 - **Protected Held-Out Preserved**: `490` intervals across `245` recordings (`0` training recording/comparison leakage)
 - **Rwandan `Other` Policy**: `8851` `Other` windows kept excluded from `environment_sounds`
@@ -36,8 +36,9 @@
 
 ### Quality-Approved 1.5s Window Reconciliation vs. Phase 4 (`794` Windows)
 - **Already in Phase 4 (`interval_split_manifest.csv`)**: **25** windows (`test`: 4, `train`: 19, `val`: 2).
-- **Genuinely New Recoverable Windows**: **769** windows (`426` within the Phase 2 426-interval subset + `343` outside it; **0** double-counted).
-- **Sibling-Split Note**: **19** genuinely new windows belong to recordings whose other 1.5s window is already in Phase 4.
+- **Genuinely New Recoverable Windows**: **769** windows = **19** sibling windows (`required_split=test`: 2, `required_split=train`: 15, `required_split=val`: 2) + **750** previously unrepresented recording windows (`required_split=unassigned_requires_grouped_split`).
+- **Phase 2 Subset Accounting (No Double-Counting)**: `426` within the Phase 2 426-interval subset + `343` outside it (**0** double-counted).
+- **Interval-Level Prediction Support (Separate from Clip Source Label)**: `birdnet_only_red_billed_quelea`: 191, `both_models_red_billed_quelea`: 497, `neither_model_red_billed_quelea`: 43, `rwandan_only_red_billed_quelea`: 63.
 
 ## 3. Phase 2 Excluded Intervals Breakdown (`14,826` Intervals)
 

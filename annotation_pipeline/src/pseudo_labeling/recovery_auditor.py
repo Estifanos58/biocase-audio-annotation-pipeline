@@ -106,18 +106,29 @@ class DatasetRecoveryAuditor:
             {"category", "source_a", "source_b"},
             "verification_manifest",
         )
-        if not any(r.get("source_a", "").strip() and r.get("source_b", "").strip() for r in rows):
+        rw_rows = [r for r in rows if r.get("category") == "rwanda_train_test"]
+        if not rw_rows:
             raise ValueError(
-                f"Invalid verification_manifest {self.verification_manifest_path}: no valid source_a/source_b pairs"
+                f"Invalid verification_manifest {self.verification_manifest_path}: missing rwanda_train_test records"
             )
         flagged: Set[str] = set()
-        for r in rows:
-            if r.get("category") != "rwanda_train_test":
-                continue
-            for col in ("source_a", "source_b"):
-                val = str(r.get(col, "")).replace("\\", "/")
-                if "rwandan_training" in val:
+        testing_refs: Set[str] = set()
+        for r in rw_rows:
+            src_a = str(r.get("source_a", "")).replace("\\", "/").strip()
+            src_b = str(r.get("source_b", "")).replace("\\", "/").strip()
+            if not src_a or not src_b:
+                raise ValueError(
+                    f"Invalid rwanda_train_test row in {self.verification_manifest_path}: blank source_a or source_b"
+                )
+            for val in (src_a, src_b):
+                if "rwandan_training" in val and os.path.basename(val):
                     flagged.add(os.path.basename(val))
+                if "rwandan_testing" in val and os.path.basename(val):
+                    testing_refs.add(os.path.basename(val))
+        if not flagged or not testing_refs:
+            raise ValueError(
+                f"Invalid verification_manifest {self.verification_manifest_path}: rwanda_train_test rows must contain valid rwandan_training and rwandan_testing file references"
+            )
         return flagged
 
     @staticmethod
@@ -548,6 +559,14 @@ class DatasetRecoveryAuditor:
             ): r["recovery_tier"]
             for r in excluded_audit_rows
         }
+        ann_by_key: Dict[Tuple[str, float, float], Dict[str, str]] = {
+            (
+                r["recording_id"],
+                round(_safe_float(r.get("interval_start_sec")), 6),
+                round(_safe_float(r.get("interval_end_sec")), 6),
+            ): r
+            for r in ann_rows
+        }
 
         rw_window_manifest_rows: List[Dict[str, Any]] = []
         rw_win_already_by_split: Counter = Counter()
@@ -555,13 +574,21 @@ class DatasetRecoveryAuditor:
         rw_win_new_in_426: int = 0
         rw_win_new_outside_426: int = 0
         rw_win_sibling_in_phase4: int = 0
+        rw_win_sibling_by_required_split: Counter = Counter()
+        rw_win_new_unrepresented: int = 0
+        rw_win_new_by_required_split: Counter = Counter()
+        rw_win_pred_support_counts: Counter = Counter()
 
         for rec in rw_trn_clean_recs:
             if not rec["quality_ok"]:
                 continue
             rid = rec["recording_id"]
             rec_splits = sorted(s for s in phase4_rec_splits.get(rid, set()) if s)
-            rec_split_str = "|".join(rec_splits) if rec_splits else "none"
+            if len(rec_splits) > 1:
+                raise ValueError(f"Recording {rid} has conflicting Phase 4 splits: {rec_splits}")
+            rec_split_str = rec_splits[0] if rec_splits else "none"
+            required_split = rec_splits[0] if rec_splits else "unassigned_requires_grouped_split"
+
             for w_idx in range(rec["usable_windows"]):
                 s_sec = round(w_idx * 1.5, 6)
                 e_sec = round((w_idx + 1) * 1.5, 6)
@@ -569,6 +596,28 @@ class DatasetRecoveryAuditor:
                 p4_row = phase4_split_by_key.get(key)
                 ex_tier = excl_tier_by_key.get(key, "")
                 in_426 = ex_tier == "in_sample_source_labeled_quality_approved_subset"
+                ann_row = ann_by_key.get(key, {})
+
+                bn_cls = ann_row.get("birdnet_mapped_class", "").strip()
+                bn_conf = ann_row.get("birdnet_confidence", "")
+                rw_cls = ann_row.get("rwandan_mapped_class", "").strip()
+                rw_win_cls = ann_row.get("rwandan_winning_class", "").strip()
+                rw_score = ann_row.get("rwandan_winning_score", "")
+                comp_status = ann_row.get("comparison_status", "")
+                p2_rule = ann_row.get("rule_applied", "")
+                bn_q = bn_cls == "red_billed_quelea"
+                rw_q = rw_cls == "red_billed_quelea"
+                if bn_q and rw_q:
+                    pred_support = "both_models_red_billed_quelea"
+                elif bn_q:
+                    pred_support = "birdnet_only_red_billed_quelea"
+                elif rw_q:
+                    pred_support = "rwandan_only_red_billed_quelea"
+                else:
+                    pred_support = "neither_model_red_billed_quelea"
+                rw_win_pred_support_counts[pred_support] += 1
+
+                is_sibling = (not bool(p4_row)) and bool(rec_splits)
                 if p4_row:
                     ex_split = p4_row.get("split", "unknown")
                     rec_status = f"already_in_phase4_{ex_split}"
@@ -576,31 +625,49 @@ class DatasetRecoveryAuditor:
                     safe_new = False
                 else:
                     ex_split = "none"
-                    rec_status = "genuinely_new_recoverable_window"
                     rw_win_new_total += 1
                     safe_new = True
+                    rw_win_new_by_required_split[required_split] += 1
                     if in_426:
                         rw_win_new_in_426 += 1
                     else:
                         rw_win_new_outside_426 += 1
-                    if rec_splits:
+                    if is_sibling:
+                        rec_status = f"new_sibling_must_stay_{required_split}"
                         rw_win_sibling_in_phase4 += 1
+                        rw_win_sibling_by_required_split[required_split] += 1
+                    else:
+                        rec_status = "new_unrepresented_recording_requires_grouped_split"
+                        rw_win_new_unrepresented += 1
 
+                allowed_in_train = (not bool(p4_row)) and (required_split == "train")
                 rw_window_manifest_rows.append({
                     "recording_id": rid,
                     "interval_start_sec": s_sec,
                     "interval_end_sec": e_sec,
                     "source_label": rec["source_label"],
                     "mapped_class": rec["mapped_class"],
+                    "interval_label_verification": "clip_level_source_label_only_unverified_at_interval",
                     "audio_quality_status": rec["audio_quality_status"],
                     "quality_issue_flags": rec["quality_issue_flags"],
+                    "birdnet_mapped_class": bn_cls,
+                    "birdnet_confidence": bn_conf,
+                    "rwandan_mapped_class": rw_cls,
+                    "rwandan_winning_class": rw_win_cls,
+                    "rwandan_winning_score": rw_score,
+                    "phase2_comparison_status": comp_status,
+                    "phase2_rule_applied": p2_rule,
+                    "prediction_support_summary": pred_support,
                     "existing_split": ex_split,
                     "recording_existing_phase4_splits": rec_split_str,
+                    "required_split": required_split,
+                    "is_sibling_of_phase4_recording": is_sibling,
                     "in_phase4": bool(p4_row),
                     "in_phase2_426_subset": in_426,
                     "phase2_excluded_tier": ex_tier,
                     "recovery_status": rec_status,
                     "safe_for_new_addition": safe_new,
+                    "allowed_in_training_split": allowed_in_train,
                 })
 
         # Write CSV deliverables
@@ -707,9 +774,14 @@ class DatasetRecoveryAuditor:
                 "already_in_phase4_total": sum(rw_win_already_by_split.values()),
                 "already_in_phase4_by_split": dict(rw_win_already_by_split),
                 "genuinely_new_windows_total": rw_win_new_total,
+                "new_sibling_windows_total": rw_win_sibling_in_phase4,
+                "new_sibling_windows_by_required_split": dict(rw_win_sibling_by_required_split),
+                "new_unrepresented_recording_windows": rw_win_new_unrepresented,
+                "genuinely_new_by_required_split": dict(rw_win_new_by_required_split),
                 "genuinely_new_within_phase2_426_subset": rw_win_new_in_426,
                 "genuinely_new_outside_phase2_426_subset": rw_win_new_outside_426,
                 "genuinely_new_with_sibling_in_phase4": rw_win_sibling_in_phase4,
+                "prediction_support_breakdown_all_windows": dict(rw_win_pred_support_counts),
                 "double_counted_phase2_426_subset": False,
                 "double_counted_phase4_windows": False,
             },
@@ -836,8 +908,9 @@ class DatasetRecoveryAuditor:
             "",
             f"### Quality-Approved 1.5s Window Reconciliation vs. Phase 4 (`{rw_rec['total_quality_approved_windows']:,}` Windows)",
             f"- **Already in Phase 4 (`interval_split_manifest.csv`)**: **{rw_rec['already_in_phase4_total']:,}** windows ({', '.join(f'`{k}`: {v:,}' for k, v in sorted(rw_rec['already_in_phase4_by_split'].items())) or 'none'}).",
-            f"- **Genuinely New Recoverable Windows**: **{rw_rec['genuinely_new_windows_total']:,}** windows (`{rw_rec['genuinely_new_within_phase2_426_subset']:,}` within the Phase 2 426-interval subset + `{rw_rec['genuinely_new_outside_phase2_426_subset']:,}` outside it; **0** double-counted).",
-            f"- **Sibling-Split Note**: **{rw_rec['genuinely_new_with_sibling_in_phase4']:,}** genuinely new windows belong to recordings whose other 1.5s window is already in Phase 4.",
+            f"- **Genuinely New Recoverable Windows**: **{rw_rec['genuinely_new_windows_total']:,}** windows = **{rw_rec['new_sibling_windows_total']:,}** sibling windows ({', '.join(f'`required_split={k}`: {v:,}' for k, v in sorted(rw_rec['new_sibling_windows_by_required_split'].items())) or 'none'}) + **{rw_rec['new_unrepresented_recording_windows']:,}** previously unrepresented recording windows (`required_split=unassigned_requires_grouped_split`).",
+            f"- **Phase 2 Subset Accounting (No Double-Counting)**: `{rw_rec['genuinely_new_within_phase2_426_subset']:,}` within the Phase 2 426-interval subset + `{rw_rec['genuinely_new_outside_phase2_426_subset']:,}` outside it (**0** double-counted).",
+            f"- **Interval-Level Prediction Support (Separate from Clip Source Label)**: {', '.join(f'`{k}`: {v:,}' for k, v in sorted(rw_rec['prediction_support_breakdown_all_windows'].items()))}.",
             "",
             f"## 3. Phase 2 Excluded Intervals Breakdown (`{ep2['total']:,}` Intervals)",
             "",

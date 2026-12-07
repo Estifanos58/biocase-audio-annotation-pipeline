@@ -343,11 +343,19 @@ class TestDatasetRecoveryAuditor(unittest.TestCase):
 
             with open(os.path.join(out_dir, "rwandan_training_window_manifest.csv"), encoding="utf-8") as f:
                 win_rows = {(r["recording_id"], r["interval_start_sec"], r["interval_end_sec"]): r for r in csv.DictReader(f)}
-            self.assertEqual(win_rows[("rec_rw_trn", "0.0", "1.5")]["recovery_status"], "genuinely_new_recoverable_window")
+            self.assertEqual(win_rows[("rec_rw_trn", "0.0", "1.5")]["recovery_status"], "new_sibling_must_stay_train")
+            self.assertEqual(win_rows[("rec_rw_trn", "0.0", "1.5")]["required_split"], "train")
+            self.assertEqual(win_rows[("rec_rw_trn", "0.0", "1.5")]["allowed_in_training_split"], "True")
             self.assertEqual(win_rows[("rec_rw_trn", "0.0", "1.5")]["in_phase2_426_subset"], "True")
+            self.assertEqual(
+                win_rows[("rec_rw_trn", "0.0", "1.5")]["interval_label_verification"],
+                "clip_level_source_label_only_unverified_at_interval",
+            )
             self.assertEqual(win_rows[("rec_rw_trn", "1.5", "3.0")]["recovery_status"], "already_in_phase4_train")
             self.assertEqual(win_rows[("rec_rw_trn", "1.5", "3.0")]["existing_split"], "train")
+            self.assertEqual(win_rows[("rec_rw_trn", "1.5", "3.0")]["required_split"], "train")
             self.assertEqual(win_rows[("rec_rw_trn", "1.5", "3.0")]["safe_for_new_addition"], "False")
+            self.assertEqual(win_rows[("rec_rw_trn", "1.5", "3.0")]["allowed_in_training_split"], "False")
 
             with open(os.path.join(out_dir, "excluded_interval_recovery_audit.csv"), encoding="utf-8") as f:
                 tiers = {r["comparison_id"]: (r["recovery_tier"], r["safe_for_training"]) for r in csv.DictReader(f)}
@@ -457,6 +465,118 @@ class TestDatasetRecoveryAuditor(unittest.TestCase):
                     expected_held_out_intervals=1,
                     expected_held_out_recordings=1,
                 ).run_audit(output_dir=out_dir)
+
+            # Arbitrary non-empty verification_manifest without rwanda_train_test records
+            no_rw_ver = os.path.join(tmpdir, "no_rw_ver.csv")
+            _write_csv(no_rw_ver, [{"category": "other", "source_a": "a.wav", "source_b": "b.wav"}])
+            with self.assertRaises(ValueError):
+                DatasetRecoveryAuditor(
+                    run_dir=run_dir,
+                    master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
+                    decoded_duplicates_path=dup_path,
+                    verification_manifest_path=no_rw_ver,
+                    expected_held_out_intervals=1,
+                    expected_held_out_recordings=1,
+                ).run_audit(output_dir=out_dir)
+
+            # rwanda_train_test without valid rwandan_training/rwandan_testing paths
+            bad_paths_ver = os.path.join(tmpdir, "bad_paths_ver.csv")
+            _write_csv(bad_paths_ver, [{"category": "rwanda_train_test", "source_a": "foo.wav", "source_b": "bar.wav"}])
+            with self.assertRaises(ValueError):
+                DatasetRecoveryAuditor(
+                    run_dir=run_dir,
+                    master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
+                    decoded_duplicates_path=dup_path,
+                    verification_manifest_path=bad_paths_ver,
+                    expected_held_out_intervals=1,
+                    expected_held_out_recordings=1,
+                ).run_audit(output_dir=out_dir)
+
+    def test_sibling_split_preservation_for_train_val_test_and_unassigned(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            run_dir, dup_path, ver_path = self._build_fixture_run(tmpdir)
+            out_dir = os.path.join(tmpdir, "out")
+            os.makedirs(out_dir, exist_ok=True)
+
+            # Add val, test, and unrepresented ok Rwandan training recordings
+            inv_path = os.path.join(run_dir, "inventory/inventory.csv")
+            with open(inv_path, encoding="utf-8", newline="") as f:
+                inv_rows = list(csv.DictReader(f))
+            for rid in ("rec_rw_val", "rec_rw_tst", "rec_rw_unrep"):
+                inv_rows.append({
+                    "recording_id": rid,
+                    "file_path": f"/audio/{rid}.wav",
+                    "file_name": f"{rid}.wav",
+                    "source": "rwandan_edge_impulse",
+                    "original_split": "training",
+                    "model_exposure": "in_sample",
+                    "source_label": "",
+                    "mapped_class": "red_billed_quelea",
+                    "effective_duration_sec": "3.0",
+                    "quality_quality_status": "ok",
+                    "quality_issue_flags": "",
+                })
+            _write_csv(inv_path, inv_rows)
+
+            ism_path = os.path.join(run_dir, "final/pseudo_labeling/interval_split_manifest.csv")
+            with open(ism_path, encoding="utf-8", newline="") as f:
+                ism_rows = list(csv.DictReader(f))
+            ism_rows.extend([
+                {
+                    "recording_id": "rec_rw_val",
+                    "comparison_id": "c_rw_val_p4",
+                    "interval_start_sec": "0.0",
+                    "interval_end_sec": "1.5",
+                    "assigned_class": "red_billed_quelea",
+                    "split": "val",
+                },
+                {
+                    "recording_id": "rec_rw_tst",
+                    "comparison_id": "c_rw_tst_p4",
+                    "interval_start_sec": "0.0",
+                    "interval_end_sec": "1.5",
+                    "assigned_class": "red_billed_quelea",
+                    "split": "test",
+                },
+            ])
+            _write_csv(ism_path, ism_rows)
+
+            summary = DatasetRecoveryAuditor(
+                run_dir=run_dir,
+                master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
+                decoded_duplicates_path=dup_path,
+                verification_manifest_path=ver_path,
+                expected_held_out_intervals=1,
+                expected_held_out_recordings=1,
+            ).run_audit(output_dir=out_dir)
+
+            recon = summary["rwandan_quality_approved_window_reconciliation"]
+            self.assertEqual(recon["total_quality_approved_windows"], 8)
+            self.assertEqual(recon["already_in_phase4_total"], 3)
+            self.assertEqual(recon["genuinely_new_windows_total"], 5)
+            self.assertEqual(recon["new_sibling_windows_total"], 3)
+            self.assertEqual(recon["new_sibling_windows_by_required_split"], {"train": 1, "val": 1, "test": 1})
+            self.assertEqual(recon["new_unrepresented_recording_windows"], 2)
+
+            with open(os.path.join(out_dir, "rwandan_training_window_manifest.csv"), encoding="utf-8") as f:
+                win_rows = {(r["recording_id"], r["interval_start_sec"], r["interval_end_sec"]): r for r in csv.DictReader(f)}
+
+            # Train sibling -> allowed_in_training_split=True
+            self.assertEqual(win_rows[("rec_rw_trn", "0.0", "1.5")]["required_split"], "train")
+            self.assertEqual(win_rows[("rec_rw_trn", "0.0", "1.5")]["allowed_in_training_split"], "True")
+            # Val sibling -> safe_for_new_addition=True, required_split=val, allowed_in_training_split=False
+            self.assertEqual(win_rows[("rec_rw_val", "1.5", "3.0")]["required_split"], "val")
+            self.assertEqual(win_rows[("rec_rw_val", "1.5", "3.0")]["recovery_status"], "new_sibling_must_stay_val")
+            self.assertEqual(win_rows[("rec_rw_val", "1.5", "3.0")]["safe_for_new_addition"], "True")
+            self.assertEqual(win_rows[("rec_rw_val", "1.5", "3.0")]["allowed_in_training_split"], "False")
+            # Test sibling -> safe_for_new_addition=True, required_split=test, allowed_in_training_split=False
+            self.assertEqual(win_rows[("rec_rw_tst", "1.5", "3.0")]["required_split"], "test")
+            self.assertEqual(win_rows[("rec_rw_tst", "1.5", "3.0")]["recovery_status"], "new_sibling_must_stay_test")
+            self.assertEqual(win_rows[("rec_rw_tst", "1.5", "3.0")]["safe_for_new_addition"], "True")
+            self.assertEqual(win_rows[("rec_rw_tst", "1.5", "3.0")]["allowed_in_training_split"], "False")
+            # Unrepresented recording -> unassigned_requires_grouped_split, allowed_in_training_split=False
+            self.assertEqual(win_rows[("rec_rw_unrep", "0.0", "1.5")]["required_split"], "unassigned_requires_grouped_split")
+            self.assertEqual(win_rows[("rec_rw_unrep", "0.0", "1.5")]["allowed_in_training_split"], "False")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-07T13:53:42.871799+00:00",
+  "generated_at_utc": "2026-12-07T14:01:05.867868+00:00",
   "run_dir": "annotation_pipeline/runs/run_full_production_002_repaired",
   "constraints": {
     "read_only": true,
@@ -64,9 +64,28 @@
       "val": 2
     },
     "genuinely_new_windows_total": 769,
+    "new_sibling_windows_total": 19,
+    "new_sibling_windows_by_required_split": {
+      "train": 15,
+      "val": 2,
+      "test": 2
+    },
+    "new_unrepresented_recording_windows": 750,
+    "genuinely_new_by_required_split": {
+      "unassigned_requires_grouped_split": 750,
+      "train": 15,
+      "val": 2,
+      "test": 2
+    },
     "genuinely_new_within_phase2_426_subset": 426,
     "genuinely_new_outside_phase2_426_subset": 343,
     "genuinely_new_with_sibling_in_phase4": 19,
+    "prediction_support_breakdown_all_windows": {
+      "neither_model_red_billed_quelea": 43,
+      "rwandan_only_red_billed_quelea": 63,
+      "birdnet_only_red_billed_quelea": 191,
+      "both_models_red_billed_quelea": 497
+    },
     "double_counted_phase2_426_subset": false,
     "double_counted_phase4_windows": false
   },
