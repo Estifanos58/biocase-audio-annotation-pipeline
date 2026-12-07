@@ -239,7 +239,20 @@ class TestDatasetRecoveryAuditor(unittest.TestCase):
 
         _write_csv(
             os.path.join(run_dir, "final/pseudo_labeling/training_annotations.csv"),
-            [{"recording_id": "rec_other", "comparison_id": "c_already_trained"}],
+            [{"recording_id": "rec_rw_trn", "comparison_id": "c_rw_trn_p4"}],
+        )
+        _write_csv(
+            os.path.join(run_dir, "final/pseudo_labeling/interval_split_manifest.csv"),
+            [
+                {
+                    "recording_id": "rec_rw_trn",
+                    "comparison_id": "c_rw_trn_p4",
+                    "interval_start_sec": "1.5",
+                    "interval_end_sec": "3.0",
+                    "assigned_class": "red_billed_quelea",
+                    "split": "train",
+                }
+            ],
         )
         _write_csv(
             os.path.join(run_dir, "final/pseudo_labeling/protected_held_out.csv"),
@@ -314,11 +327,27 @@ class TestDatasetRecoveryAuditor(unittest.TestCase):
             for fname in [
                 "excluded_interval_recovery_audit.csv",
                 "source_labeled_audio_inventory.csv",
+                "rwandan_training_window_manifest.csv",
                 "environment_candidate_audit.csv",
                 "dataset_recovery_summary.json",
                 "dataset_recovery_report.md",
             ]:
                 self.assertTrue(os.path.exists(os.path.join(out_dir, fname)), f"Missing {fname}")
+
+            recon = summary["rwandan_quality_approved_window_reconciliation"]
+            self.assertEqual(recon["total_quality_approved_windows"], 2)
+            self.assertEqual(recon["already_in_phase4_total"], 1)
+            self.assertEqual(recon["already_in_phase4_by_split"], {"train": 1})
+            self.assertEqual(recon["genuinely_new_windows_total"], 1)
+            self.assertEqual(recon["genuinely_new_within_phase2_426_subset"], 1)
+
+            with open(os.path.join(out_dir, "rwandan_training_window_manifest.csv"), encoding="utf-8") as f:
+                win_rows = {(r["recording_id"], r["interval_start_sec"], r["interval_end_sec"]): r for r in csv.DictReader(f)}
+            self.assertEqual(win_rows[("rec_rw_trn", "0.0", "1.5")]["recovery_status"], "genuinely_new_recoverable_window")
+            self.assertEqual(win_rows[("rec_rw_trn", "0.0", "1.5")]["in_phase2_426_subset"], "True")
+            self.assertEqual(win_rows[("rec_rw_trn", "1.5", "3.0")]["recovery_status"], "already_in_phase4_train")
+            self.assertEqual(win_rows[("rec_rw_trn", "1.5", "3.0")]["existing_split"], "train")
+            self.assertEqual(win_rows[("rec_rw_trn", "1.5", "3.0")]["safe_for_new_addition"], "False")
 
             with open(os.path.join(out_dir, "excluded_interval_recovery_audit.csv"), encoding="utf-8") as f:
                 tiers = {r["comparison_id"]: (r["recovery_tier"], r["safe_for_training"]) for r in csv.DictReader(f)}
@@ -373,6 +402,61 @@ class TestDatasetRecoveryAuditor(unittest.TestCase):
             )
             with self.assertRaises(ValueError):
                 leak_auditor.run_audit(output_dir=out_dir)
+
+    def test_missing_or_invalid_duplicate_and_verification_manifests_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            run_dir, dup_path, ver_path = self._build_fixture_run(tmpdir)
+            out_dir = os.path.join(tmpdir, "out")
+            os.makedirs(out_dir, exist_ok=True)
+
+            # Missing decoded_audio_duplicates.csv
+            with self.assertRaises(FileNotFoundError):
+                DatasetRecoveryAuditor(
+                    run_dir=run_dir,
+                    master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
+                    decoded_duplicates_path=os.path.join(tmpdir, "missing_dups.csv"),
+                    verification_manifest_path=ver_path,
+                    expected_held_out_intervals=1,
+                    expected_held_out_recordings=1,
+                ).run_audit(output_dir=out_dir)
+
+            # Missing verification_manifest.csv
+            with self.assertRaises(FileNotFoundError):
+                DatasetRecoveryAuditor(
+                    run_dir=run_dir,
+                    master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
+                    decoded_duplicates_path=dup_path,
+                    verification_manifest_path=os.path.join(tmpdir, "missing_ver.csv"),
+                    expected_held_out_intervals=1,
+                    expected_held_out_recordings=1,
+                ).run_audit(output_dir=out_dir)
+
+            # Invalid (header-only / empty) decoded_audio_duplicates.csv
+            empty_dup = os.path.join(tmpdir, "empty_dups.csv")
+            with open(empty_dup, "w", encoding="utf-8", newline="") as f:
+                f.write("source_a,source_b\n")
+            with self.assertRaises(ValueError):
+                DatasetRecoveryAuditor(
+                    run_dir=run_dir,
+                    master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
+                    decoded_duplicates_path=empty_dup,
+                    verification_manifest_path=ver_path,
+                    expected_held_out_intervals=1,
+                    expected_held_out_recordings=1,
+                ).run_audit(output_dir=out_dir)
+
+            # Invalid (missing required columns) verification_manifest.csv
+            bad_ver = os.path.join(tmpdir, "bad_ver.csv")
+            _write_csv(bad_ver, [{"wrong_col": "x"}])
+            with self.assertRaises(ValueError):
+                DatasetRecoveryAuditor(
+                    run_dir=run_dir,
+                    master_manifest_path=os.path.join(tmpdir, "missing_mf.csv"),
+                    decoded_duplicates_path=dup_path,
+                    verification_manifest_path=bad_ver,
+                    expected_held_out_intervals=1,
+                    expected_held_out_recordings=1,
+                ).run_audit(output_dir=out_dir)
 
 
 if __name__ == "__main__":

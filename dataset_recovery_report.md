@@ -1,6 +1,6 @@
 # Phase 4.5: Read-Only Dataset Recovery Audit Report
 
-- **Generated At (UTC)**: `2026-12-07T12:55:13.587422+00:00`
+- **Generated At (UTC)**: `2026-12-07T13:53:42.871799+00:00`
 - **Pipeline Run Audited**: `annotation_pipeline/runs/run_full_production_002_repaired`
 - **Protected Held-Out Preserved**: `490` intervals across `245` recordings (`0` training recording/comparison leakage)
 - **Rwandan `Other` Policy**: `8851` `Other` windows kept excluded from `environment_sounds`
@@ -33,6 +33,11 @@
 
 ### By Effective Duration
 - `3.0s`: **963**
+
+### Quality-Approved 1.5s Window Reconciliation vs. Phase 4 (`794` Windows)
+- **Already in Phase 4 (`interval_split_manifest.csv`)**: **25** windows (`test`: 4, `train`: 19, `val`: 2).
+- **Genuinely New Recoverable Windows**: **769** windows (`426` within the Phase 2 426-interval subset + `343` outside it; **0** double-counted).
+- **Sibling-Split Note**: **19** genuinely new windows belong to recordings whose other 1.5s window is already in Phase 4.
 
 ## 3. Phase 2 Excluded Intervals Breakdown (`14,826` Intervals)
 
@@ -104,6 +109,7 @@
 ## 7. Output Artifacts
 - `excluded_interval_recovery_audit.csv`
 - `source_labeled_audio_inventory.csv`
+- `rwandan_training_window_manifest.csv`
 - `environment_candidate_audit.csv`
 - `dataset_recovery_summary.json`
 - `dataset_recovery_report.md`

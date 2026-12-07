@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-07T12:55:13.587422+00:00",
+  "generated_at_utc": "2026-12-07T13:53:42.871799+00:00",
   "run_dir": "annotation_pipeline/runs/run_full_production_002_repaired",
   "constraints": {
     "read_only": true,
@@ -13,8 +13,15 @@
     "independently_source_labeled_quality_approved": {
       "rwandan_training_recordings": 397,
       "rwandan_training_usable_1_5s_windows": 794,
+      "already_in_phase4_windows": 25,
+      "already_in_phase4_by_split": {
+        "train": 19,
+        "test": 4,
+        "val": 2
+      },
+      "genuinely_new_windows": 769,
       "in_sample_phase2_subset_intervals_included_above": 426,
-      "note": "In-sample Phase 2 intervals are a strict subset of the 963 Rwandan training recordings and are not double-counted."
+      "note": "794 quality-approved 1.5s windows = 25 already in Phase 4 + 769 genuinely new (including the 426 Phase 2 subset intervals without double-counting)."
     },
     "source_labeled_requires_quality_review": {
       "rwandan_training_recordings_quality_review": 566,
@@ -47,6 +54,21 @@
       "duplicate_copy_phase2_assigned_intervals": 28,
       "safe_for_training": false
     }
+  },
+  "rwandan_quality_approved_window_reconciliation": {
+    "total_quality_approved_windows": 794,
+    "already_in_phase4_total": 25,
+    "already_in_phase4_by_split": {
+      "train": 19,
+      "test": 4,
+      "val": 2
+    },
+    "genuinely_new_windows_total": 769,
+    "genuinely_new_within_phase2_426_subset": 426,
+    "genuinely_new_outside_phase2_426_subset": 343,
+    "genuinely_new_with_sibling_in_phase4": 19,
+    "double_counted_phase2_426_subset": false,
+    "double_counted_phase4_windows": false
   },
   "rwandan_training_quality_audit": {
     "total_non_overlapping_training_recordings": 963,
