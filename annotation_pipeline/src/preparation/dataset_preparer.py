@@ -670,12 +670,26 @@ class DatasetPreparer:
         os.makedirs(out_dir, exist_ok=True)
         cached_rid: Optional[str] = None
         cached_audio: Optional[Tuple[np.ndarray, int, int]] = None
+        verified_source_rids: Set[str] = set()
 
         def _get_audio(rid: str) -> Tuple[np.ndarray, int, int, RecordingRecord]:
             nonlocal cached_rid, cached_audio
             if rid not in master_records:
                 raise KeyError(f"Recording '{rid}' missing from authoritative master manifest")
             rec = master_records[rid]
+            if rid not in verified_source_rids:
+                if not os.path.exists(rec.absolute_file_path):
+                    raise FileNotFoundError(f"Source audio file does not exist: {rec.absolute_file_path}")
+                expected_sha = (rec.sha256 or "").strip().lower()
+                if not expected_sha:
+                    raise ValueError(f"Recording '{rid}' missing authoritative sha256 in master manifest")
+                actual_sha = _sha256_file(rec.absolute_file_path).lower()
+                if actual_sha != expected_sha:
+                    raise ValueError(
+                        f"Source SHA-256 mismatch for '{rid}' ({rec.absolute_file_path}): "
+                        f"expected {expected_sha}, got {actual_sha}"
+                    )
+                verified_source_rids.add(rid)
             if cached_rid != rid or cached_audio is None:
                 cached_audio = load_mono_source_audio(rec.absolute_file_path, self.cfg.audio)
                 cached_rid = rid
@@ -803,8 +817,12 @@ class DatasetPreparer:
             sp = rw_parent_splits[rid]
             in_p4_any, sib_any = rw_parent_flags[rid]
             mono, src_sr, src_ch, rec = _get_audio(rid)
-            clip_audio = resample_audio_clip(mono, src_sr, self.cfg.audio.target_sample_rate_hz)
-            clip_dur = len(clip_audio) / float(self.cfg.audio.target_sample_rate_hz)
+            if rec.effective_duration_sec <= 0.0:
+                raise ValueError(
+                    f"Rwandan recording '{rid}' has invalid effective_duration_sec={rec.effective_duration_sec}"
+                )
+            clip_dur = rec.effective_duration_sec
+            clip_audio = slice_exact_interval(mono, src_sr, 0.0, clip_dur, self.cfg.audio, rid)
             sample_id = f"{rid}_clip"
             rel_out = f"audio/rwandan_supplementary_clip_level/{sp}/red_billed_quelea/{sample_id}.wav"
             abs_out = os.path.join(out_dir, rel_out.replace("/", os.sep))
@@ -906,6 +924,7 @@ class DatasetPreparer:
             phase4_summary=phase4_summary,
             reconciled_bird_count=len(reconciled_bird_intervals),
             excluded_from_primary_count=len(excluded_from_primary_rows),
+            source_checksums_verified=len(verified_source_rids),
             primary_rows=primary_manifest_rows,
             env_rows=env_manifest_rows,
             rw_rows=rwandan_clip_manifest_rows,
@@ -938,6 +957,7 @@ class DatasetPreparer:
         phase4_summary: Dict[str, Any],
         reconciled_bird_count: int,
         excluded_from_primary_count: int,
+        source_checksums_verified: int,
         primary_rows: List[Dict[str, Any]],
         env_rows: List[Dict[str, Any]],
         rw_rows: List[Dict[str, Any]],
@@ -976,6 +996,10 @@ class DatasetPreparer:
                 "Labels remain machine-generated or source-provided labels, not human-verified "
                 "ground truth. No model training, inference, or threshold tuning was performed."
             ),
+            "source_integrity": {
+                "source_checksums_verified": source_checksums_verified,
+                "source_checksum_mismatches": 0,
+            },
             "primary_dataset": {
                 "reconciled_phase4_input_intervals": reconciled_bird_count,
                 "excluded_by_phase4_5_policy": excluded_from_primary_count,

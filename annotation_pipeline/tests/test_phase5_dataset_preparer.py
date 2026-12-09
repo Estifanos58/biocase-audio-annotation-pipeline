@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import tempfile
@@ -24,6 +25,11 @@ def _write_csv(path: str, fieldnames: list[str], rows: list[dict]) -> None:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def _sha256(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
 
 
 def _dominant_freq_hz(samples: np.ndarray, sr: int) -> float:
@@ -57,12 +63,14 @@ class TestPhase5DatasetPreparer(unittest.TestCase):
         self.audio_p4_1 = os.path.join(self.corpus_dir, "rec_p4_1.wav")
         sf.write(self.audio_p4_1, stereo1, sr_44k, subtype="PCM_16")
 
-        # Create synthetic 3.0s mono 32kHz audio for Rwandan recordings (1 shared with Phase 4, 3 new)
+        # Create synthetic 3.0s mono 32kHz audio for Rwandan recordings
+        # rec_rw_new_1 has 96003 samples (3.00009375s) to test effective_duration_sec=3.0 clipping to 96000 samples
         sr_32k = 32000
-        t_3s = np.arange(3 * sr_32k) / sr_32k
         self.rw_ids = ["rec_rw_shared", "rec_rw_new_1", "rec_rw_new_2", "rec_rw_new_3"]
         for i, rid in enumerate(self.rw_ids):
-            sig = (0.4 * np.sin(2 * np.pi * (500.0 + i * 100.0) * t_3s)).astype(np.float32)
+            n_samples = 96003 if rid == "rec_rw_new_1" else 96000
+            t_rw = np.arange(n_samples) / sr_32k
+            sig = (0.4 * np.sin(2 * np.pi * (500.0 + i * 100.0) * t_rw)).astype(np.float32)
             sf.write(os.path.join(self.corpus_dir, f"{rid}.wav"), sig, sr_32k, subtype="PCM_16")
 
         # Create synthetic 1.5s mono 32kHz audio for environment_sounds
@@ -82,6 +90,7 @@ class TestPhase5DatasetPreparer(unittest.TestCase):
                 "channels": "2",
                 "audio_format": "wav",
                 "quality_quality_status": "ok",
+                "sha256": _sha256(self.audio_p4_1),
             },
             {
                 "recording_id": "rec_env_1",
@@ -94,20 +103,23 @@ class TestPhase5DatasetPreparer(unittest.TestCase):
                 "channels": "1",
                 "audio_format": "wav",
                 "quality_quality_status": "ok",
+                "sha256": _sha256(os.path.join(self.corpus_dir, "rec_env_1.wav")),
             },
         ]
         for rid in self.rw_ids:
+            rw_wav = os.path.join(self.corpus_dir, f"{rid}.wav")
             master_rows.append({
                 "recording_id": rid,
                 "file_path": f"corpus/{rid}.wav",
                 "file_name": f"{rid}.wav",
                 "source": "rwandan_edge_impulse",
                 "original_split": "training",
-                "effective_duration_sec": "3.0",
+                "effective_duration_sec": "3.000094" if rid == "rec_rw_new_1" else "3.0",
                 "sample_rate_hz": "32000",
                 "channels": "1",
                 "audio_format": "wav",
                 "quality_quality_status": "ok",
+                "sha256": _sha256(rw_wav),
             })
         self.master_path = os.path.join(self.root, "master.csv")
         _write_csv(self.master_path, list(master_rows[0].keys()), master_rows)
@@ -290,11 +302,33 @@ class TestPhase5DatasetPreparer(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             DatasetPreparer(self._make_config(os.path.join(self.root, "out_missing"))).prepare()
 
-        # Recreate as corrupt file
+        # Recreate as corrupt file with matching sha256 to specifically test decode failure
         with open(self.audio_p4_1, "wb") as f:
             f.write(b"not_a_valid_wav_file")
+        with open(self.master_path, "r", encoding="utf-8") as f:
+            m_rows = list(csv.DictReader(f))
+        m_rows[0]["sha256"] = _sha256(self.audio_p4_1)
+        _write_csv(self.master_path, list(m_rows[0].keys()), m_rows)
         with self.assertRaises(RuntimeError):
             DatasetPreparer(self._make_config(os.path.join(self.root, "out_corrupt"))).prepare()
+
+    def test_modified_source_file_fails_checksum_closed(self) -> None:
+        data, sr = sf.read(self.audio_p4_1, dtype="float32")
+        sf.write(self.audio_p4_1, data * 0.5, sr, subtype="PCM_16")
+        with self.assertRaisesRegex(ValueError, "Source SHA-256 mismatch"):
+            DatasetPreparer(self._make_config(os.path.join(self.root, "out_sha_mismatch"))).prepare()
+
+    def test_rwandan_parent_clip_uses_effective_duration_96000_samples(self) -> None:
+        out_dir = os.path.join(self.root, "out_rw_96k")
+        DatasetPreparer(self._make_config(out_dir)).prepare()
+        with open(os.path.join(out_dir, "manifests", "rwandan_weak_label_sample_manifest.csv"), "r", encoding="utf-8") as f:
+            rw_rows = {r["recording_id"]: r for r in csv.DictReader(f)}
+        rec_row = rw_rows["rec_rw_new_1"]
+        self.assertEqual(int(rec_row["sample_count"]), 96000)
+        self.assertEqual(float(rec_row["duration_sec"]), 3.0)
+        info = sf.info(os.path.join(out_dir, rec_row["extracted_path"]))
+        self.assertEqual(info.frames, 96000)
+        self.assertEqual(info.samplerate, 32000)
 
     def test_duplicate_sample_fails_closed(self) -> None:
         with open(self.interval_split_path, "r", encoding="utf-8") as f:
