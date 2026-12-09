@@ -1,10 +1,10 @@
 # Phase 5 Acceptance Audit & Reconciliation Report
 
 **Audit Mode:** Read-Only (no dataset, Phase 2–4.5 outputs, or Phase 5 artifacts modified; no extraction rerun; no model training).  
-**Audited Run:** `annotation_pipeline/runs/run_phase5_dataset_preparation_001`  
+**Audited Run:** `annotation_pipeline/runs/run_phase5_dataset_preparation_002`  
 **Source Phase 4/4.5 Run:** `annotation_pipeline/runs/run_full_production_002_repaired`  
-**Branch / Commit:** `feat/phase5-audio-dataset-preparation` (`a668bdfeaaae3dc83146451ec8a835b9c0ed6888`)  
-**ID-Level Ledger:** [phase5_reconciliation_ledger.csv](file:///C:/Users/estif/.gemini/antigravity/brain/8046bd46-218b-4a7c-a32a-0fca70ffd43b/phase5_reconciliation_ledger.csv) (7,892 rows)
+**Branch / Code Commit:** `feat/phase5-audio-dataset-preparation` (`55dda54527cf79ff1c01d6bb4a22bc7eec4d130c`)  
+**ID-Level Ledger:** [phase5_reconciliation_ledger.csv](phase5_reconciliation_ledger.csv) (7,892 rows)
 
 > **Verdict: ACCEPTED (with zero unexplained counts, zero split leakage, and 0/8,240 file/checksum failures).**  
 > All labels remain machine-generated or source-provided labels, not human-verified ground truth.
@@ -64,7 +64,7 @@ The `30` intervals excluded by Phase 5 and the `28` `must_exclude_duplicate_copy
 
 ## 3. Rwandan Supplementary Dataset & 22 Overlapping Recordings
 
-- **Parent Clips Exported:** `397` (`train`: 279, `val`: 58, `test`: 60), explicitly tagged `clip_level_source_label_only_unverified_at_interval`.
+- **Parent Clips Exported:** `397` (`train`: 279, `val`: 58, `test`: 60), explicitly tagged `clip_level_source_label_only_unverified_at_interval`. All `397` clips are exported using `RecordingRecord.effective_duration_sec` (`3.0` s) as the authoritative source boundary, yielding **exact `96,000` samples at `32,000` Hz** for all 397 clips (`{96000: 397}`).
 - **Derived 1.5s Traceability Windows:** `794` (`25` already in Phase 4 + `19` sibling windows + `750` new unrepresented windows).
 - **22 Overlapping Recordings:** All `22` recordings present in both `primary_sample_manifest.csv` and `rwandan_weak_label_sample_manifest.csv` have **0 split mismatches** and are explicitly flagged with `in_phase4=True` (19 also have `has_phase4_sibling_windows=True`; 3 have both windows already in Phase 4 with `has_phase4_sibling_windows=False`).
 
@@ -147,6 +147,7 @@ The `30` intervals excluded by Phase 5 and the `28` `must_exclude_duplicate_copy
 - **Environment Sample (`rec_5bbec43dbece_c001`):**
   - File path: `audio/environment_sounds_held_separate/excluded_environment/environment_sounds/rec_5bbec43dbece_c001.wav` (exists on disk: `True`, 48,000 samples @ 32,000 Hz mono PCM_16, SHA-256 `00fa465eada27b3d617b9744cb1cf3618445ee910589d24ac6408a1f2c6c332f`).
   - Manifest: `manifests/environment_sample_manifest.csv`, `split=excluded_environment`, absent from `primary_sample_manifest.csv` (`False`).
+- **Source Checksum Verification:** `1,300 / 1,300` unique source audio files verified against `master_dataset_manifest_full_quality.csv` SHA-256 values before extraction (`0` mismatches).
 - **Full 8,240-File Disk & Metadata Verification:**
   - Checked all `7,842` primary + `1` environment + `397` Rwandan WAV files:
     - Missing files: `0`
@@ -160,4 +161,4 @@ The `30` intervals excluded by Phase 5 and the `28` `must_exclude_duplicate_copy
 
 - **Exact Slicing & Resampling:** `slice_exact_interval` slices `[round(start_sec * src_sr) : round(end_sec * src_sr)]` at source rate without padding/cropping and resamples via `scipy.signal.resample_poly` clipped to `[-1.0, 1.0]`.
 - **Safe Reruns:** `_resolve_output_dir` auto-increments `run_phase5_dataset_preparation_NNN` and fails closed with `FileExistsError` if a non-empty `--output-dir` is provided.
-- **Test Suite:** `python -m unittest discover -s annotation_pipeline/tests -v` passed **144 / 144** tests (`OK`), including all 5 tests in `test_phase5_dataset_preparer.py`.
+- **Test Suite:** `python -m unittest discover -s annotation_pipeline/tests -v` passed **146 / 146** tests (`OK`), including all 7 tests in `test_phase5_dataset_preparer.py` (covering the `96,000`-sample Rwandan effective-duration boundary and fail-closed source SHA-256 mismatch).

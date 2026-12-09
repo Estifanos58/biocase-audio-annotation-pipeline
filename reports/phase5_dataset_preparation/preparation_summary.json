@@ -1,6 +1,6 @@
 {
-  "generated_at_utc": "2026-12-09T07:33:24.054878+00:00",
-  "output_dir": "C:\\Users\\estif\\Desktop\\Biocase_Dataset\\annotation_pipeline\\runs\\run_phase5_dataset_preparation_001",
+  "generated_at_utc": "2026-12-09T08:52:41.666936+00:00",
+  "output_dir": "C:\\Users\\estif\\Desktop\\Biocase_Dataset\\annotation_pipeline\\runs\\run_phase5_dataset_preparation_002",
   "source_phase4_run_dir": "C:\\Users\\estif\\Desktop\\Biocase_Dataset\\annotation_pipeline\\runs\\run_full_production_002_repaired",
   "source_phase4_git_commit": "ca26d67acd336e8a4657cdb94893a82a280bfbbb",
   "preprocessing": {
@@ -13,6 +13,10 @@
     "min_duration_sec": 0.5
   },
   "label_disclaimer": "Labels remain machine-generated or source-provided labels, not human-verified ground truth. No model training, inference, or threshold tuning was performed.",
+  "source_integrity": {
+    "source_checksums_verified": 1300,
+    "source_checksum_mismatches": 0
+  },
   "primary_dataset": {
     "reconciled_phase4_input_intervals": 7892,
     "excluded_by_phase4_5_policy": 50,
