@@ -206,7 +206,14 @@ class TrainingReadinessPreparer:
         # Load Phase 4 / 4.5 authoritative manifests
         inv_rows = _read_required_csv(
             _resolve_path(self.project_root, self.cfg.source_inventory_path),
-            {"recording_id", "audio_quality_status", "audio_quality_eligible", "recovery_assessment"},
+            {
+                "recording_id",
+                "source",
+                "model_exposure",
+                "audio_quality_status",
+                "audio_quality_eligible",
+                "recovery_assessment",
+            },
             "source_labeled_audio_inventory",
         )
         rw_orig_rows = _read_required_csv(
@@ -225,10 +232,22 @@ class TrainingReadinessPreparer:
             "recording_split_manifest",
         )
 
-        inv_by_rec = {r["recording_id"].strip(): r for r in inv_rows}
+        inv_by_rec: Dict[str, Dict[str, str]] = {}
+        for r in inv_rows:
+            rid = r["recording_id"].strip()
+            if rid in inv_by_rec:
+                raise ValueError(f"Duplicate recording_id in source_labeled_audio_inventory: {rid}")
+            inv_by_rec[rid] = r
+
+        p4_rec_splits: Dict[str, str] = {}
+        for r in rec_split_rows:
+            rid = r["recording_id"].strip()
+            if rid in p4_rec_splits:
+                raise ValueError(f"Duplicate recording_id in recording_split_manifest: {rid}")
+            p4_rec_splits[rid] = r["split"].strip()
+
         protected_rec_ids = {r["recording_id"].strip() for r in protected_rows}
         protected_cids = {r["comparison_id"].strip() for r in protected_rows}
-        p4_rec_splits = {r["recording_id"].strip(): r["split"].strip() for r in rec_split_rows}
 
         # Verify on-disk WAV files and SHA-256 checksums if enabled
         verified_files = 0
@@ -279,9 +298,19 @@ class TrainingReadinessPreparer:
                 raise KeyError(f"Recording '{rid}' missing from source_labeled_audio_inventory.csv")
             inv_q_status = inv_rec["audio_quality_status"].strip()
             inv_q_elig = _parse_bool(inv_rec["audio_quality_eligible"])
+            inv_src = inv_rec["source"].strip()
+            inv_exposure = inv_rec["model_exposure"].strip()
             if inv_q_status != q_status:
                 raise AssertionError(
                     f"Quality status mismatch for {sid} ({rid}): '{q_status}' != '{inv_q_status}'"
+                )
+            if inv_src != src:
+                raise AssertionError(
+                    f"Source mismatch for {sid} ({rid}): '{src}' != authoritative '{inv_src}'"
+                )
+            if inv_exposure != exposure:
+                raise AssertionError(
+                    f"Model exposure mismatch for {sid} ({rid}): '{exposure}' != authoritative '{inv_exposure}'"
                 )
 
             # Determine strict baseline eligibility vs explicit non-overlapping exclusion reason
@@ -291,7 +320,7 @@ class TrainingReadinessPreparer:
                 and sr_hz == self.cfg.expected_sample_rate_hz
                 and ch == self.cfg.expected_channels
             )
-            is_external = (src != "rwandan_edge_impulse") and (exposure == "external")
+            is_external = (inv_src != "rwandan_edge_impulse") and (inv_exposure == "external")
 
             if not is_qual_ok:
                 reason = "quality_review_short_duration" if not is_canonical_48k else "quality_review_required"
@@ -346,15 +375,111 @@ class TrainingReadinessPreparer:
             if len(rw_trace_rows) != EXPECTED_RWANDAN_WINDOWS or len(rw_orig_rows) != EXPECTED_RWANDAN_WINDOWS:
                 raise AssertionError("Rwandan derived window count mismatch")
 
-        # Verify no protected or environment samples in Rwandan supplementary clips
+        # Validate Rwandan weak-label clips (uniqueness, metadata, Phase 4 split inheritance, protection)
+        rw_clip_splits: Dict[str, str] = {}
+        seen_rw_sids: Set[str] = set()
         for r in rw_clip_rows:
-            if r["recording_id"].strip() in protected_rec_ids:
-                raise AssertionError(f"Protected recording {r['recording_id']} leaked into Rwandan supplementary clips")
+            rid = r["recording_id"].strip()
+            sid = r["sample_id"].strip()
+            if rid in rw_clip_splits:
+                raise ValueError(f"Duplicate recording_id in rwandan_weak_label_sample_manifest: {rid}")
+            if sid in seen_rw_sids:
+                raise ValueError(f"Duplicate sample_id in rwandan_weak_label_sample_manifest: {sid}")
+            seen_rw_sids.add(sid)
+
+            if rid in protected_rec_ids or sid in protected_cids:
+                raise AssertionError(f"Protected recording {rid} ({sid}) leaked into Rwandan supplementary clips")
+            if r["parent_recording_id"].strip() != rid:
+                raise AssertionError(f"Rwandan clip {sid}: parent_recording_id '{r['parent_recording_id']}' != '{rid}'")
+            if r["assigned_class"].strip() != "red_billed_quelea":
+                raise AssertionError(f"Rwandan clip {sid}: unexpected class '{r['assigned_class']}'")
+            if r["source"].strip() != "rwandan_edge_impulse":
+                raise AssertionError(f"Rwandan clip {sid}: unexpected source '{r['source']}'")
+            if r["model_exposure"].strip() != "in_sample":
+                raise AssertionError(f"Rwandan clip {sid}: unexpected model_exposure '{r['model_exposure']}'")
+            if (
+                int(r["sample_count"]) != 96000
+                or int(r["sample_rate_hz"]) != self.cfg.expected_sample_rate_hz
+                or int(r["channels"]) != self.cfg.expected_channels
+                or abs(float(r["duration_sec"]) - 3.0) > 1e-6
+            ):
+                raise AssertionError(
+                    f"Rwandan clip {sid}: invalid audio dimensions "
+                    f"(samples={r['sample_count']}, sr={r['sample_rate_hz']}, ch={r['channels']}, dur={r['duration_sec']})"
+                )
+            if r["verification_status"].strip() != "clip_level_source_label_only_unverified_at_interval":
+                raise AssertionError(f"Rwandan clip {sid}: unexpected verification_status '{r['verification_status']}'")
+
+            sp = r["split"].strip()
+            if sp not in VALID_SPLITS:
+                raise ValueError(f"Rwandan clip {sid}: invalid split '{sp}'")
+            in_p4 = _parse_bool(r["in_phase4"])
+            if rid in p4_rec_splits:
+                if not in_p4:
+                    raise AssertionError(f"Rwandan clip {rid} overlaps Phase 4 but in_phase4 is False")
+                if sp != p4_rec_splits[rid]:
+                    raise AssertionError(
+                        f"Rwandan clip {rid} split '{sp}' != Phase 4 split '{p4_rec_splits[rid]}'"
+                    )
+            elif in_p4:
+                raise AssertionError(f"Rwandan clip {rid} marked in_phase4=True but missing from recording_split_manifest")
+            rw_clip_splits[rid] = sp
+
         self._assert_no_recording_leakage(rw_clip_rows, "rwandan_weak_label_clips")
+
+        # Cross-dataset leakage check: no baseline recording may appear in Rwandan weak-label inventory
+        baseline_rec_ids = {r["recording_id"].strip() for r in baseline_rows}
+        cross_overlap = baseline_rec_ids & set(rw_clip_splits.keys())
+        if cross_overlap:
+            raise AssertionError(f"Cross-dataset leakage between baseline and Rwandan clips: {sorted(cross_overlap)}")
+
+        # Traceability reconciliation: 794 Phase 5 rows vs rwandan_training_window_manifest.csv
+        orig_win_keys: Set[Tuple[str, float, float]] = set()
+        for r in rw_orig_rows:
+            key = (
+                r["recording_id"].strip(),
+                round(float(r["interval_start_sec"]), 6),
+                round(float(r["interval_end_sec"]), 6),
+            )
+            if key in orig_win_keys:
+                raise ValueError(f"Duplicate window key in rwandan_training_window_manifest: {key}")
+            orig_win_keys.add(key)
+
+        trace_win_keys: Set[Tuple[str, float, float]] = set()
+        for r in rw_trace_rows:
+            rid = r["recording_id"].strip()
+            if rid in protected_rec_ids:
+                raise AssertionError(f"Protected recording {rid} leaked into Rwandan traceability windows")
+            if rid not in rw_clip_splits:
+                raise AssertionError(f"Traceability window recording {rid} missing from Rwandan clip inventory")
+            if r["assigned_recording_split"].strip() != rw_clip_splits[rid]:
+                raise AssertionError(
+                    f"Traceability split mismatch for {rid}: '{r['assigned_recording_split']}' != '{rw_clip_splits[rid]}'"
+                )
+            if r.get("verification_status", "clip_level_source_label_only_unverified_at_interval").strip() != "clip_level_source_label_only_unverified_at_interval":
+                raise AssertionError(f"Traceability window for {rid} must remain clip_level_source_label_only_unverified_at_interval")
+            key = (
+                rid,
+                round(float(r["interval_start_sec"]), 6),
+                round(float(r["interval_end_sec"]), 6),
+            )
+            if key in trace_win_keys:
+                raise ValueError(f"Duplicate window key in rwandan_derived_windows_traceability_manifest: {key}")
+            trace_win_keys.add(key)
+
+        if trace_win_keys != orig_win_keys:
+            raise AssertionError(
+                f"Rwandan traceability window mismatch vs rwandan_training_window_manifest: "
+                f"missing={len(orig_win_keys - trace_win_keys)}, extra={len(trace_win_keys - orig_win_keys)}"
+            )
 
         # Verify environment sample isolation
         if len(env_rows) != 1 or env_rows[0]["assigned_class"].strip() != "environment_sounds":
             raise AssertionError("Expected exactly 1 environment_sounds sample held separate")
+        if env_rows[0]["split"].strip() != "excluded_environment":
+            raise AssertionError(f"Environment sample split must be 'excluded_environment', got '{env_rows[0]['split']}'")
+        if env_rows[0]["recording_id"].strip() in protected_rec_ids or env_rows[0]["sample_id"].strip() in protected_cids:
+            raise AssertionError("Protected held-out ID leaked into environment_sample_manifest")
         if env_rows[0]["sample_id"].strip() in seen_sample_ids:
             raise AssertionError("environment_sounds sample leaked into primary dataset")
 

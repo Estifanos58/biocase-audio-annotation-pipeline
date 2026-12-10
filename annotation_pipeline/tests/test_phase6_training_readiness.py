@@ -85,6 +85,8 @@ class TestPhase6TrainingReadiness(unittest.TestCase):
             })
             inv_rows.append({
                 "recording_id": rid,
+                "source": src,
+                "model_exposure": exp,
                 "audio_quality_status": q_st,
                 "audio_quality_eligible": str(q_elig),
                 "recovery_assessment": "ok",
@@ -123,8 +125,9 @@ class TestPhase6TrainingReadiness(unittest.TestCase):
         # Rwandan 3-second clip
         rw_rel = "audio/rw/train/red_billed_quelea/rec_rw_in_clip.wav"
         rw_sha = _write_wav_and_sha(os.path.join(self.p5_dir, rw_rel), 96000)
+        self.rw_clip_path = os.path.join(self.p5_manifests, "rwandan_weak_label_sample_manifest.csv")
         _write_csv(
-            os.path.join(self.p5_manifests, "rwandan_weak_label_sample_manifest.csv"),
+            self.rw_clip_path,
             list(prim_rows[0].keys()) + ["in_phase4", "has_phase4_sibling_windows"],
             [{
                 "recording_id": "rec_rw_in",
@@ -157,7 +160,8 @@ class TestPhase6TrainingReadiness(unittest.TestCase):
             "in_phase4": "True",
             "recovery_status": "already_in_phase4_train",
         }]
-        _write_csv(os.path.join(self.p5_manifests, "rwandan_derived_windows_traceability_manifest.csv"), list(rw_win_rows[0].keys()), rw_win_rows)
+        self.rw_trace_path = os.path.join(self.p5_manifests, "rwandan_derived_windows_traceability_manifest.csv")
+        _write_csv(self.rw_trace_path, list(rw_win_rows[0].keys()), rw_win_rows)
         _write_csv(os.path.join(self.root, "rwandan_training_window_manifest.csv"), list(rw_win_rows[0].keys()), rw_win_rows)
 
         _write_csv(
@@ -166,7 +170,8 @@ class TestPhase6TrainingReadiness(unittest.TestCase):
             [{"exclusion_level": "recording", "recording_id": "rec_prot", "sample_id": "", "exclusion_category": "protected_held_out_recording"}],
         )
 
-        _write_csv(os.path.join(self.root, "source_labeled_audio_inventory.csv"), list(inv_rows[0].keys()), inv_rows)
+        self.inv_path = os.path.join(self.root, "source_labeled_audio_inventory.csv")
+        _write_csv(self.inv_path, list(inv_rows[0].keys()), inv_rows)
         _write_csv(
             os.path.join(self.p4_pseudo, "protected_held_out.csv"),
             ["recording_id", "comparison_id", "model_exposure"],
@@ -227,6 +232,73 @@ class TestPhase6TrainingReadiness(unittest.TestCase):
         rows[0]["split"] = "test"
         _write_csv(self.prim_path, list(rows[0].keys()), rows)
         with self.assertRaisesRegex(AssertionError, "Split mismatch"):
+            TrainingReadinessPreparer(self._cfg()).run()
+
+    def test_source_or_model_exposure_mismatch_fails_closed(self) -> None:
+        with open(self.prim_path, "r", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        rows[0]["source"] = "biodcase2026"
+        _write_csv(self.prim_path, list(rows[0].keys()), rows)
+        with self.assertRaisesRegex(AssertionError, "Source mismatch"):
+            TrainingReadinessPreparer(self._cfg()).run()
+
+        rows[0]["source"] = "xeno_canto"
+        rows[0]["model_exposure"] = "in_sample"
+        _write_csv(self.prim_path, list(rows[0].keys()), rows)
+        with self.assertRaisesRegex(AssertionError, "Model exposure mismatch"):
+            TrainingReadinessPreparer(self._cfg()).run()
+
+    def test_duplicate_inventory_recording_id_fails_closed(self) -> None:
+        with open(self.inv_path, "r", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        rows.append(dict(rows[0]))
+        _write_csv(self.inv_path, list(rows[0].keys()), rows)
+        with self.assertRaisesRegex(ValueError, "Duplicate recording_id in source_labeled_audio_inventory"):
+            TrainingReadinessPreparer(self._cfg()).run()
+
+    def test_rwandan_clip_metadata_or_parent_id_mismatch_fails_closed(self) -> None:
+        with open(self.rw_clip_path, "r", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        rows[0]["parent_recording_id"] = "wrong_parent"
+        _write_csv(self.rw_clip_path, list(rows[0].keys()), rows)
+        with self.assertRaisesRegex(AssertionError, "parent_recording_id"):
+            TrainingReadinessPreparer(self._cfg()).run()
+
+        rows[0]["parent_recording_id"] = "rec_rw_in"
+        rows[0]["assigned_class"] = "common_bulbul"
+        _write_csv(self.rw_clip_path, list(rows[0].keys()), rows)
+        with self.assertRaisesRegex(AssertionError, "unexpected class"):
+            TrainingReadinessPreparer(self._cfg()).run()
+
+    def test_rwandan_traceability_mismatch_fails_closed(self) -> None:
+        with open(self.rw_trace_path, "r", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        rows[0]["interval_end_sec"] = "2.5"
+        _write_csv(self.rw_trace_path, list(rows[0].keys()), rows)
+        with self.assertRaisesRegex(AssertionError, "Rwandan traceability window mismatch"):
+            TrainingReadinessPreparer(self._cfg()).run()
+
+    def test_baseline_rwandan_parent_overlap_fails_closed(self) -> None:
+        # Mark rec_ok_ext as also present in Rwandan clip manifest (with Rwandan metadata)
+        with open(self.rw_clip_path, "r", encoding="utf-8") as f:
+            rw_rows = list(csv.DictReader(f))
+        dup_rw = dict(rw_rows[0])
+        dup_rw["recording_id"] = "rec_ok_ext"
+        dup_rw["parent_recording_id"] = "rec_ok_ext"
+        dup_rw["sample_id"] = "rec_ok_ext_clip"
+        dup_rw["in_phase4"] = "True"
+        rw_rows.append(dup_rw)
+        _write_csv(self.rw_clip_path, list(rw_rows[0].keys()), rw_rows)
+        with self.assertRaisesRegex(AssertionError, "Cross-dataset leakage"):
+            TrainingReadinessPreparer(self._cfg()).run()
+
+    def test_protected_held_out_leakage_in_supplementary_fails_closed(self) -> None:
+        with open(self.rw_clip_path, "r", encoding="utf-8") as f:
+            rw_rows = list(csv.DictReader(f))
+        rw_rows[0]["recording_id"] = "rec_prot"
+        rw_rows[0]["parent_recording_id"] = "rec_prot"
+        _write_csv(self.rw_clip_path, list(rw_rows[0].keys()), rw_rows)
+        with self.assertRaisesRegex(AssertionError, "Protected recording"):
             TrainingReadinessPreparer(self._cfg()).run()
 
 
