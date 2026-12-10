@@ -24,12 +24,23 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     parser.add_argument("--project-root", default=_PROJECT_ROOT, help="Repository root directory")
     parser.add_argument("--run-dir", default=None, help="Optional existing run directory to reuse feature cache")
+    parser.add_argument(
+        "--device",
+        choices=("auto", "cpu", "cuda"),
+        default=None,
+        help="Override the configured device (default: training_config.json)",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv=None) -> int:
     args = parse_args(argv)
-    summary = run_phase6b_pipeline(config_path=args.config, project_root=args.project_root, run_dir=args.run_dir)
+    summary = run_phase6b_pipeline(
+        config_path=args.config,
+        project_root=args.project_root,
+        run_dir=args.run_dir,
+        device_override=args.device,
+    )
     print(json.dumps({
         "run_dir": summary["run_dir"],
         "selected_experiment": summary["selected_experiment"],

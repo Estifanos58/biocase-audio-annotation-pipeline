@@ -446,3 +446,59 @@ In compliance with repository hygiene, open-source best practices, and data gove
 2. **Model Weights & Binaries**: External model weights (`*.tflite`, Edge Impulse export zip archives, `*.bin`, `*.exe`, `*.o`) are excluded. The repository contains the C++ runner source code and build recipes required to compile the executable locally.
 3. **Production Runs & Intermediate Caches**: Execution run directories (`annotation_pipeline/runs/`), logs (`*.log`), and temporary reports (`reports/`) are ignored to keep the repository lightweight and focused on reviewable code.
 4. **No Secrets**: No API keys, credentials, or private user directories are committed.
+
+## 12. Phase 6B Audio Baseline Training
+
+The Phase 6B baseline is configured in `annotation_pipeline/config/training_config.json` and can use CPU or CUDA. `training.device` accepts `auto` (CUDA when available, otherwise CPU), `cpu`, or `cuda` (fails with an error if CUDA is unavailable). The CLI also accepts `--device` to override the JSON setting. The strict Phase 6A manifest contract is enabled by default; do not disable it for the 5,856-sample baseline.
+
+### Kaggle GPU procedure
+
+1. Attach the Phase 5 dataset and the Phase 6A preparation artifacts to the Kaggle notebook. Enable a GPU accelerator in Notebook Settings.
+2. Clone or copy this repository to `/kaggle/working/biocase-audio-annotation-pipeline`.
+3. Install only the non-PyTorch training dependencies:
+
+   ```bash
+   %pip install -r /kaggle/working/biocase-audio-annotation-pipeline/requirements-training-kaggle.txt
+   ```
+
+   This file intentionally omits `torch`; retain Kaggle's preinstalled PyTorch build. Check the environment before running:
+
+   ```python
+   import torch
+
+   print("PyTorch:", torch.__version__)
+   print("CUDA available:", torch.cuda.is_available())
+   if torch.cuda.is_available():
+       print("GPU:", torch.cuda.get_device_name(0))
+   ```
+
+   If CUDA is unavailable, check the selected Kaggle accelerator. Do not install a CPU-only PyTorch wheel in this workflow.
+4. Set the absolute paths for the manifest, Phase 5 dataset root, cache, runs, and reports in a local copy of `annotation_pipeline/config/training_config.json`. For example:
+
+   ```json
+   {
+     "baseline_manifest_path": "/kaggle/input/biocase-phase6a/reports/phase6_training_preparation/baseline_candidate_manifest.csv",
+     "phase5_run_dir": "/kaggle/input/biocase-phase5/run_phase5_dataset_preparation_002",
+     "feature_cache_dir": "/kaggle/working/phase6b_feature_cache",
+     "runs_root": "/kaggle/working/phase6b_runs",
+     "reports_dir": "/kaggle/working/phase6b_reports",
+     "training": {
+       "device": "auto",
+       "batch_size": 32,
+       "num_workers": 0
+     }
+   }
+   ```
+
+   Keep the other feature, model, taxonomy, and training settings from the checked-in config unchanged for the baseline. The cache is namespaced by its feature settings and librosa version.
+5. Run from a notebook cell or shell:
+
+   ```bash
+   %cd /kaggle/working/biocase-audio-annotation-pipeline
+   !python annotation_pipeline/scripts/train_phase6b_baseline.py \
+     --config /kaggle/working/biocase-audio-annotation-pipeline/annotation_pipeline/config/training_config.json \
+     --project-root /kaggle/working/biocase-audio-annotation-pipeline \
+     --device auto
+   ```
+
+The same CLI and JSON configuration work locally on Windows. Install CPU training dependencies from `requirements-training.txt` as documented there, or use an existing compatible PyTorch installation. Reports record the selected device and GPU name when CUDA is used. Do not run training on the protected held-out recordings; the baseline script validates the 5,856-row Phase 6A manifest and verifies each WAV checksum and metadata before feature extraction.

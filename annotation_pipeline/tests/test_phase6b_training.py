@@ -3,19 +3,37 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import os
 import tempfile
 import unittest
+from dataclasses import replace
+from unittest import mock
 
 import numpy as np
 import soundfile as sf
+import torch
 
 from annotation_pipeline.scripts.infer_phase6b_baseline import infer_single_wav
-from annotation_pipeline.src.training.dataset import CLASSES, load_validated_baseline_samples
-from annotation_pipeline.src.training.features import FeatureConfig, extract_log_mel_from_waveform, fit_train_normalization_stats
+from annotation_pipeline.src.training.dataset import (
+    CLASSES,
+    BaselineSample,
+    CachedLogMelDataset,
+    _validate_strict_baseline_counts,
+    load_validated_baseline_samples,
+)
+from annotation_pipeline.src.training.features import (
+    FeatureConfig,
+    extract_log_mel_from_waveform,
+    precompute_feature_cache,
+)
 from annotation_pipeline.src.training.model import CompactLogMelCNN2D, count_parameters
-from annotation_pipeline.src.training.trainer import compute_inv_sqrt_class_weights, run_phase6b_pipeline
+from annotation_pipeline.src.training.trainer import (
+    compute_inv_sqrt_class_weights,
+    run_phase6b_pipeline,
+    select_device,
+)
 
 
 def _write_csv(path: str, fieldnames: list[str], rows: list[dict]) -> None:
@@ -57,9 +75,13 @@ class TestPhase6BTraining(unittest.TestCase):
                     os.makedirs(os.path.dirname(abs_w), exist_ok=True)
                     sig = (0.3 * np.sin(2 * np.pi * freqs[cls_name] * t)).astype(np.float32)
                     sf.write(abs_w, sig, sr, subtype="PCM_16")
+                    with open(abs_w, "rb") as wav_file:
+                        checksum = hashlib.sha256(wav_file.read()).hexdigest()
                     rows.append({
+                        "dataset_group": "primary_phase4_intervals",
                         "sample_id": sid,
                         "recording_id": rid,
+                        "parent_recording_id": rid,
                         "assigned_class": cls_name,
                         "split": sp,
                         "extracted_path": rel,
@@ -69,6 +91,10 @@ class TestPhase6BTraining(unittest.TestCase):
                         "sample_count": "48000",
                         "sample_rate_hz": "32000",
                         "channels": "1",
+                        "file_checksum": checksum,
+                        "verification_status": "machine_generated_unverified",
+                        "is_machine_generated": "true",
+                        "is_human_verified": "false",
                     })
         self.rows = rows
         _write_csv(self.manifest_path, list(rows[0].keys()), rows)
@@ -81,6 +107,8 @@ class TestPhase6BTraining(unittest.TestCase):
                 "phase5_run_dir": "p5",
                 "runs_root": "runs",
                 "reports_dir": "reports_p6b",
+                "strict_baseline_validation": False,
+                "feature_cache_dir": None,
                 "classes": list(CLASSES),
                 "features": {
                     "sample_rate_hz": 32000,
@@ -93,6 +121,7 @@ class TestPhase6BTraining(unittest.TestCase):
                     "fmax_hz": 16000.0,
                     "power": 2.0,
                     "log_eps": 1e-6,
+                    "center": True,
                     "augmentation": "disabled",
                 },
                 "model": {
@@ -103,7 +132,7 @@ class TestPhase6BTraining(unittest.TestCase):
                     "num_classes": 4,
                 },
                 "training": {
-                    "device": "cpu",
+                    "device": "auto",
                     "batch_size": 4,
                     "num_workers": 0,
                     "max_epochs": 2,
@@ -114,6 +143,19 @@ class TestPhase6BTraining(unittest.TestCase):
                     "selection_metric": "val_macro_f1",
                 },
             }, f)
+
+    def _write_manifest(self, rows: list[dict], name: str = "modified_manifest.csv") -> str:
+        path = os.path.join(self.root, name)
+        _write_csv(path, list(rows[0].keys()), rows)
+        return path
+
+    @staticmethod
+    def _checksum(path: str) -> str:
+        digest = hashlib.sha256()
+        with open(path, "rb") as wav_file:
+            for chunk in iter(lambda: wav_file.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -139,13 +181,193 @@ class TestPhase6BTraining(unittest.TestCase):
         # Recording leakage across splits
         leak_rows = [dict(r) for r in self.rows]
         leak_rows[8]["recording_id"] = leak_rows[0]["recording_id"]
+        leak_rows[8]["parent_recording_id"] = leak_rows[0]["recording_id"]
         leak_path = os.path.join(self.root, "bad_leak.csv")
         _write_csv(leak_path, list(leak_rows[0].keys()), leak_rows)
         with self.assertRaisesRegex(AssertionError, "Recording-level split leakage"):
             load_validated_baseline_samples(leak_path, self.p5_dir)
 
+    def test_device_selection_without_gpu(self) -> None:
+        with mock.patch("annotation_pipeline.src.training.trainer.torch.cuda.is_available", return_value=False):
+            self.assertEqual(select_device("auto"), torch.device("cpu"))
+            self.assertEqual(select_device("cpu"), torch.device("cpu"))
+            with self.assertRaisesRegex(RuntimeError, "CUDA was requested"):
+                select_device("cuda")
+
+    def test_device_selection_prefers_available_cuda(self) -> None:
+        with mock.patch("annotation_pipeline.src.training.trainer.torch.cuda.is_available", return_value=True):
+            self.assertEqual(select_device("auto"), torch.device("cuda"))
+            self.assertEqual(select_device("cpu"), torch.device("cpu"))
+
+    def test_manifest_checksum_and_audio_metadata_are_verified(self) -> None:
+        valid = load_validated_baseline_samples(
+            self.manifest_path, self.p5_dir, strict_baseline=False
+        )
+        self.assertEqual(sum(len(rows) for rows in valid.values()), len(self.rows))
+
+        modified_rows = [dict(row) for row in self.rows]
+        modified_wav = os.path.join(self.p5_dir, modified_rows[0]["extracted_path"])
+        with open(modified_wav, "ab") as wav_file:
+            wav_file.write(b"changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            load_validated_baseline_samples(
+                self._write_manifest(modified_rows, "modified_wav.csv"),
+                self.p5_dir,
+                strict_baseline=False,
+            )
+
+    def test_missing_wav_and_malformed_checksum_fail_closed(self) -> None:
+        missing_rows = [dict(row) for row in self.rows]
+        missing_wav = os.path.join(self.p5_dir, missing_rows[0]["extracted_path"])
+        os.remove(missing_wav)
+        with self.assertRaisesRegex(FileNotFoundError, "Missing baseline WAV"):
+            load_validated_baseline_samples(
+                self._write_manifest(missing_rows, "missing_wav.csv"),
+                self.p5_dir,
+                strict_baseline=False,
+            )
+
+        # Restore the file from its sibling fixture record for the malformed-checksum assertion.
+        original = self.rows[0]
+        time_axis = np.arange(48000) / 32000
+        signal = (0.3 * np.sin(2 * np.pi * 800.0 * time_axis)).astype(np.float32)
+        sf.write(missing_wav, signal, 32000, subtype="PCM_16")
+        bad_checksum_rows = [dict(row) for row in self.rows]
+        bad_checksum_rows[0]["file_checksum"] = "not-a-sha256"
+        with self.assertRaisesRegex(ValueError, "Malformed SHA-256"):
+            load_validated_baseline_samples(
+                self._write_manifest(bad_checksum_rows, "bad_checksum.csv"),
+                self.p5_dir,
+                strict_baseline=False,
+            )
+        self.assertEqual(original["file_checksum"], self._checksum(missing_wav))
+
+    def test_invalid_audio_metadata_fails_even_with_matching_checksum(self) -> None:
+        rows = [dict(row) for row in self.rows]
+        wav_path = os.path.join(self.p5_dir, rows[0]["extracted_path"])
+        signal = np.zeros(48000, dtype=np.float32)
+        sf.write(wav_path, signal, 32000, subtype="PCM_24")
+        rows[0]["file_checksum"] = self._checksum(wav_path)
+        with self.assertRaisesRegex(ValueError, "Audio metadata mismatch"):
+            load_validated_baseline_samples(
+                self._write_manifest(rows, "invalid_metadata.csv"),
+                self.p5_dir,
+                strict_baseline=False,
+            )
+
+    def test_provenance_fields_and_weak_label_exclusion(self) -> None:
+        cases = (
+            ("dataset_group", "rwandan_supplementary_clip_level", "dataset_group"),
+            ("parent_recording_id", "another_recording", "Parent recording mismatch"),
+            ("model_exposure", "held_out_test", "Non-external or Rwandan"),
+            ("verification_status", "clip_level_source_label_only_unverified_at_interval", "verification_status"),
+            ("is_machine_generated", "false", "Non-machine-generated"),
+            ("is_human_verified", "true", "Human-verified"),
+        )
+        for field, value, error in cases:
+            with self.subTest(field=field):
+                rows = [dict(row) for row in self.rows]
+                rows[0][field] = value
+                with self.assertRaisesRegex(AssertionError, error):
+                    load_validated_baseline_samples(
+                        self._write_manifest(rows, f"bad_{field}.csv"),
+                        self.p5_dir,
+                        strict_baseline=False,
+                    )
+
+    def test_strict_baseline_counts_and_class_split_contract(self) -> None:
+        with self.assertRaisesRegex(ValueError, "must contain 5856"):
+            load_validated_baseline_samples(self.manifest_path, self.p5_dir)
+
+        samples_by_split = {"train": [], "val": [], "test": []}
+        sample_index = 0
+        expected = {
+            "train": (1314, 2040, 306, 512),
+            "val": (353, 388, 40, 117),
+            "test": (272, 386, 52, 76),
+        }
+        for split, class_counts in expected.items():
+            for cls_name, count in zip(CLASSES, class_counts):
+                for _ in range(count):
+                    sample_index += 1
+                    samples_by_split[split].append(BaselineSample(
+                        sample_id=f"sample_{sample_index}",
+                        recording_id=f"recording_{sample_index}",
+                        assigned_class=cls_name,
+                        label_idx=CLASSES.index(cls_name),
+                        split=split,
+                        wav_path="unused.wav",
+                        source="xeno_canto",
+                        model_exposure="external",
+                        sample_count=48000,
+                        sample_rate_hz=32000,
+                        channels=1,
+                    ))
+        _validate_strict_baseline_counts(samples_by_split)
+
+        train_common = next(
+            i for i, sample in enumerate(samples_by_split["train"])
+            if sample.assigned_class == "common_bulbul"
+        )
+        val_non_target = next(
+            i for i, sample in enumerate(samples_by_split["val"])
+            if sample.assigned_class == "non_target_bird"
+        )
+        samples_by_split["train"][train_common] = replace(
+            samples_by_split["train"][train_common],
+            assigned_class="non_target_bird",
+        )
+        samples_by_split["val"][val_non_target] = replace(
+            samples_by_split["val"][val_non_target],
+            assigned_class="common_bulbul",
+        )
+        with self.assertRaisesRegex(ValueError, "class/split counts mismatch"):
+            _validate_strict_baseline_counts(samples_by_split)
+
+    def test_feature_cache_validation_and_configuration_isolation(self) -> None:
+        sample = load_validated_baseline_samples(
+            self.manifest_path, self.p5_dir, strict_baseline=False
+        )["train"][0]
+        cfg = FeatureConfig()
+        cache_root = os.path.join(self.root, "feature_cache")
+        feature_paths = precompute_feature_cache({"train": [sample]}, cache_root, cfg)
+        feature_path = feature_paths[sample.sample_id]
+        feature = np.load(feature_path, allow_pickle=False)
+        self.assertEqual(feature.shape, (64, 151))
+        self.assertEqual(feature.dtype, np.float32)
+        self.assertTrue(np.isfinite(feature).all())
+
+        metadata_path = os.path.join(os.path.dirname(os.path.dirname(feature_path)), "cache_metadata.json")
+        with open(metadata_path, "r", encoding="utf-8") as metadata_file:
+            metadata = json.load(metadata_file)
+        self.assertEqual(metadata["feature_config"]["center"], True)
+
+        dataset = CachedLogMelDataset([sample], feature_paths, expected_shape=(64, 151))
+        self.assertEqual(tuple(dataset[0][0].shape), (1, 64, 151))
+
+        other_paths = precompute_feature_cache(
+            {"train": [sample]}, cache_root, replace(cfg, power=1.0)
+        )
+        self.assertNotEqual(feature_path, other_paths[sample.sample_id])
+
+        invalid_arrays = (
+            np.zeros((64, 150), dtype=np.float32),
+            np.zeros((64, 151), dtype=np.float64),
+            np.full((64, 151), np.nan, dtype=np.float32),
+        )
+        for invalid in invalid_arrays:
+            with self.subTest(invalid_shape=invalid.shape, invalid_dtype=invalid.dtype):
+                np.save(feature_path, invalid)
+                refreshed = precompute_feature_cache({"train": [sample]}, cache_root, cfg)
+                refreshed_feature = np.load(refreshed[sample.sample_id], allow_pickle=False)
+                self.assertEqual(refreshed_feature.shape, (64, 151))
+                self.assertEqual(refreshed_feature.dtype, np.float32)
+                self.assertTrue(np.isfinite(refreshed_feature).all())
+
     def test_inv_sqrt_class_weights_normalized(self) -> None:
-        by_split = load_validated_baseline_samples(self.manifest_path, self.p5_dir)
+        by_split = load_validated_baseline_samples(
+            self.manifest_path, self.p5_dir, strict_baseline=False
+        )
         weights, w_map = compute_inv_sqrt_class_weights(by_split["train"], CLASSES)
         self.assertAlmostEqual(float(weights.mean()), 1.0, places=5)
         self.assertEqual(len(w_map), 4)

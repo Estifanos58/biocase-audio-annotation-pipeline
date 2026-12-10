@@ -35,6 +35,7 @@ def infer_single_wav(wav_path: str, checkpoint_path: str, norm_stats_path: str) 
         fmax_hz=float(f_dict["fmax_hz"]),
         power=float(f_dict["power"]),
         log_eps=float(f_dict["log_eps"]),
+        center=bool(f_dict.get("center", True)),
     )
     feat = extract_log_mel_from_wav(wav_path, f_cfg)
     stats = np.load(norm_stats_path)

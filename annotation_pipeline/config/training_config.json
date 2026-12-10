@@ -4,6 +4,8 @@
   "phase5_run_dir": "annotation_pipeline/runs/run_phase5_dataset_preparation_002",
   "runs_root": "annotation_pipeline/runs",
   "reports_dir": "reports/phase6b_audio_baseline",
+  "strict_baseline_validation": true,
+  "feature_cache_dir": null,
   "classes": [
     "common_bulbul",
     "non_target_bird",
@@ -21,6 +23,7 @@
     "fmax_hz": 16000.0,
     "power": 2.0,
     "log_eps": 1e-6,
+    "center": true,
     "augmentation": "disabled"
   },
   "model": {
@@ -31,7 +34,7 @@
     "num_classes": 4
   },
   "training": {
-    "device": "cpu",
+    "device": "auto",
     "batch_size": 32,
     "num_workers": 0,
     "max_epochs": 30,

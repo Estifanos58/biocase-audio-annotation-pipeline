@@ -28,6 +28,7 @@ from annotation_pipeline.src.training.evaluator import (
 )
 from annotation_pipeline.src.training.features import (
     FeatureConfig,
+    expected_feature_shape,
     fit_train_normalization_stats,
     precompute_feature_cache,
 )
@@ -38,6 +39,30 @@ def seed_everything(seed: int) -> None:
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def select_device(preference: str = "auto") -> torch.device:
+    """Resolves auto/cpu/cuda to a concrete device or raises for invalid requests."""
+    normalized = preference.strip().lower()
+    if normalized == "cpu":
+        return torch.device("cpu")
+    if normalized == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if normalized == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError(
+                "CUDA was requested for Phase 6B training, but torch.cuda.is_available() is false."
+            )
+        return torch.device("cuda")
+    raise ValueError(f"Unsupported training device '{preference}'; expected 'auto', 'cpu', or 'cuda'.")
+
+
+def _gpu_name(device: torch.device) -> Optional[str]:
+    if device.type == "cuda":
+        return torch.cuda.get_device_name(device)
+    return None
 
 
 def compute_inv_sqrt_class_weights(
@@ -93,19 +118,43 @@ def train_single_experiment(
     run_dir: str,
     class_weights: Optional[torch.Tensor] = None,
     class_weight_map: Optional[Dict[str, float]] = None,
+    device: Optional[torch.device] = None,
 ) -> Dict[str, Any]:
-    """Trains one experiment on CPU with early stopping on validation macro-F1."""
+    """Trains one experiment with early stopping on validation macro-F1."""
     seed_everything(int(cfg["seed"]))
-    device = torch.device("cpu")
+    device = device or select_device(str(cfg.get("training", {}).get("device", "auto")))
+    gpu_name = _gpu_name(device)
 
-    train_ds = CachedLogMelDataset(samples_by_split["train"], feature_paths, train_mean, train_std)
-    val_ds = CachedLogMelDataset(samples_by_split["val"], feature_paths, train_mean, train_std)
+    expected_shape = (
+        int(cfg["features"]["n_mels"]),
+        expected_feature_shape(FeatureConfig(
+            sample_rate_hz=int(cfg["features"]["sample_rate_hz"]),
+            expected_samples=int(cfg["features"]["expected_samples"]),
+            n_fft=int(cfg["features"]["n_fft"]),
+            hop_length=int(cfg["features"]["hop_length"]),
+            n_mels=int(cfg["features"]["n_mels"]),
+            fmin_hz=float(cfg["features"]["fmin_hz"]),
+            fmax_hz=float(cfg["features"]["fmax_hz"]),
+            power=float(cfg["features"]["power"]),
+            log_eps=float(cfg["features"]["log_eps"]),
+            center=bool(cfg["features"].get("center", True)),
+        ))[1],
+    )
+    train_ds = CachedLogMelDataset(
+        samples_by_split["train"], feature_paths, train_mean, train_std, expected_shape
+    )
+    val_ds = CachedLogMelDataset(
+        samples_by_split["val"], feature_paths, train_mean, train_std, expected_shape
+    )
 
     t_cfg = cfg["training"]
     batch_size = int(t_cfg["batch_size"])
+    num_workers = int(t_cfg.get("num_workers", 0))
     gen = torch.Generator().manual_seed(int(cfg["seed"]))
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=0, generator=gen)
-    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
+    train_loader = DataLoader(
+        train_ds, batch_size=batch_size, shuffle=True, num_workers=num_workers, generator=gen
+    )
+    val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=num_workers)
 
     m_cfg = cfg["model"]
     model = CompactLogMelCNN2D(
@@ -198,6 +247,8 @@ def train_single_experiment(
         "epochs_trained": len(history),
         "early_stopped": len(history) < int(t_cfg["max_epochs"]),
         "training_wall_time_sec": elapsed_sec,
+        "device_type": device.type,
+        "gpu_name": gpu_name,
         "parameter_count": count_parameters(model),
         "checkpoint_path": ckpt_path,
         "checkpoint_size_bytes": os.path.getsize(ckpt_path),
@@ -221,10 +272,16 @@ def run_phase6b_pipeline(
     config_path: str,
     project_root: str = ".",
     run_dir: Optional[str] = None,
+    device_override: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Runs feature caching, both CPU experiments, validation selection, and single test evaluation."""
+    """Runs feature caching, both experiments, validation selection, and one test evaluation."""
     with open(config_path, "r", encoding="utf-8") as f:
         cfg = json.load(f)
+
+    training_cfg = cfg.setdefault("training", {})
+    if device_override is not None:
+        training_cfg["device"] = device_override
+    selected_device = select_device(str(training_cfg.get("device", "auto")))
 
     root = os.path.abspath(project_root)
     manifest_path = os.path.join(root, cfg["baseline_manifest_path"])
@@ -244,6 +301,7 @@ def run_phase6b_pipeline(
         fmax_hz=float(f_cfg_dict["fmax_hz"]),
         power=float(f_cfg_dict["power"]),
         log_eps=float(f_cfg_dict["log_eps"]),
+        center=bool(f_cfg_dict.get("center", True)),
     )
 
     samples_by_split = load_validated_baseline_samples(
@@ -252,6 +310,7 @@ def run_phase6b_pipeline(
         expected_sample_rate_hz=f_cfg.sample_rate_hz,
         expected_samples=f_cfg.expected_samples,
         allowed_classes=cfg["classes"],
+        strict_baseline=bool(cfg.get("strict_baseline_validation", True)),
     )
 
     if run_dir:
@@ -259,10 +318,16 @@ def run_phase6b_pipeline(
         os.makedirs(run_dir, exist_ok=True)
     else:
         run_dir = _next_training_run_dir(runs_root)
-    cache_dir = os.path.join(run_dir, "feature_cache")
+    cache_cfg = cfg.get("feature_cache_dir")
+    if cache_cfg:
+        cache_dir = cache_cfg if os.path.isabs(cache_cfg) else os.path.join(root, cache_cfg)
+    else:
+        cache_dir = os.path.join(run_dir, "feature_cache")
     feature_paths = precompute_feature_cache(samples_by_split, cache_dir, f_cfg)
 
-    train_mean, train_std = fit_train_normalization_stats(samples_by_split["train"], feature_paths)
+    train_mean, train_std = fit_train_normalization_stats(
+        samples_by_split["train"], feature_paths, expected_shape=expected_feature_shape(f_cfg)
+    )
     norm_path = os.path.join(run_dir, "norm_stats.npz")
     np.savez(norm_path, mean=train_mean, std=train_std)
 
@@ -275,6 +340,7 @@ def run_phase6b_pipeline(
         train_std=train_std,
         cfg=cfg,
         run_dir=run_dir,
+        device=selected_device,
     )
 
     # Experiment 2: Normalized Inverse-Square-Root Class Weights (training split only)
@@ -289,13 +355,15 @@ def run_phase6b_pipeline(
         run_dir=run_dir,
         class_weights=inv_sqrt_weights,
         class_weight_map=weight_map,
+        device=selected_device,
     )
 
     # Select best experiment strictly using validation macro-F1
     selected = exp1 if exp1["best_val_metrics"]["macro_f1"] >= exp2["best_val_metrics"]["macro_f1"] else exp2
 
     # Evaluate selected model ONCE on the test split
-    device = torch.device("cpu")
+    device = selected_device
+    gpu_name = _gpu_name(device)
     m_cfg = cfg["model"]
     best_model = CompactLogMelCNN2D(
         num_classes=int(m_cfg["num_classes"]),
@@ -306,18 +374,31 @@ def run_phase6b_pipeline(
     ckpt = torch.load(selected["checkpoint_path"], map_location=device, weights_only=True)
     best_model.load_state_dict(ckpt["model_state_dict"])
 
-    test_ds = CachedLogMelDataset(samples_by_split["test"], feature_paths, train_mean, train_std)
-    test_loader = DataLoader(test_ds, batch_size=int(cfg["training"]["batch_size"]), shuffle=False, num_workers=0)
+    test_ds = CachedLogMelDataset(
+        samples_by_split["test"],
+        feature_paths,
+        train_mean,
+        train_std,
+        expected_feature_shape(f_cfg),
+    )
+    test_loader = DataLoader(
+        test_ds,
+        batch_size=int(cfg["training"]["batch_size"]),
+        shuffle=False,
+        num_workers=int(cfg["training"].get("num_workers", 0)),
+    )
     _, test_true, test_pred = _evaluate_loader(best_model, test_loader, nn.CrossEntropyLoss(), device)
     test_metrics = compute_classification_metrics(test_true, test_pred, samples_by_split["test"], cfg["classes"])
 
     split_support = compute_split_support(samples_by_split, cfg["classes"])
     resource_info = {
-        "device": "cpu",
+        "device": device.type,
+        "device_type": device.type,
+        "gpu_name": gpu_name,
         "torch_version": torch.__version__,
         "cpu_count": os.cpu_count(),
         "batch_size": int(cfg["training"]["batch_size"]),
-        "num_workers": 0,
+        "num_workers": int(cfg["training"].get("num_workers", 0)),
         "parameter_count": selected["parameter_count"],
         "selected_checkpoint_size_bytes": selected["checkpoint_size_bytes"],
         "selected_checkpoint_path": os.path.relpath(selected["checkpoint_path"], root).replace("\\", "/"),
@@ -380,7 +461,9 @@ def _render_training_report(
         f"- **Run Directory:** `{summary['run_dir']}`",
         f"- **Selected Experiment (by `val_macro_f1`):** `{summary['selected_experiment']}`",
         f"- **Selected Checkpoint:** `{res['selected_checkpoint_path']}` ({res['selected_checkpoint_size_bytes']:,} bytes, {res['parameter_count']:,} parameters)",
-        f"- **Execution:** CPU (`torch {res['torch_version']}`, `cpu_count={res['cpu_count']}`, `batch_size={res['batch_size']}`, `num_workers=0`)",
+        f"- **Execution:** {res['device_type']}"
+        + (f" ({res['gpu_name']})" if res["gpu_name"] else "")
+        + f" (`torch {res['torch_version']}`, `cpu_count={res['cpu_count']}`, `batch_size={res['batch_size']}`, `num_workers={res['num_workers']}`)",
         "",
         "> **Silver-Label Disclaimer:** " + summary["label_disclaimer"],
         "",
