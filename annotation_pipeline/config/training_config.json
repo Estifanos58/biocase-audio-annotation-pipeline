@@ -1,0 +1,44 @@
+{
+  "seed": 42,
+  "baseline_manifest_path": "reports/phase6_training_preparation/baseline_candidate_manifest.csv",
+  "phase5_run_dir": "annotation_pipeline/runs/run_phase5_dataset_preparation_002",
+  "runs_root": "annotation_pipeline/runs",
+  "reports_dir": "reports/phase6b_audio_baseline",
+  "classes": [
+    "common_bulbul",
+    "non_target_bird",
+    "red_billed_quelea",
+    "village_weaver"
+  ],
+  "features": {
+    "sample_rate_hz": 32000,
+    "expected_samples": 48000,
+    "duration_sec": 1.5,
+    "n_fft": 1024,
+    "hop_length": 320,
+    "n_mels": 64,
+    "fmin_hz": 100.0,
+    "fmax_hz": 16000.0,
+    "power": 2.0,
+    "log_eps": 1e-6,
+    "augmentation": "disabled"
+  },
+  "model": {
+    "architecture": "CompactLogMelCNN2D",
+    "channels": [16, 32, 64, 96],
+    "dropout_conv": [0.0, 0.1, 0.15, 0.0],
+    "dropout_head": 0.25,
+    "num_classes": 4
+  },
+  "training": {
+    "device": "cpu",
+    "batch_size": 32,
+    "num_workers": 0,
+    "max_epochs": 30,
+    "early_stopping_patience": 8,
+    "optimizer": "AdamW",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "selection_metric": "val_macro_f1"
+  }
+}
