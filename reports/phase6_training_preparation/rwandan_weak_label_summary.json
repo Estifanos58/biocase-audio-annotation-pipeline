@@ -1,0 +1,28 @@
+{
+  "dataset_role": "separate_weak_label_supplementary_only",
+  "merged_into_baseline": false,
+  "total_parent_clips": 397,
+  "clip_duration_sec": 3.0,
+  "clip_sample_count": 96000,
+  "sample_rate_hz": 32000,
+  "channels": 1,
+  "verification_status": "clip_level_source_label_only_unverified_at_interval",
+  "clips_by_class": {
+    "red_billed_quelea": 397
+  },
+  "clips_by_split": {
+    "test": 60,
+    "train": 279,
+    "val": 58
+  },
+  "overlapping_with_phase4_primary_recordings": 22,
+  "derived_1_5s_traceability_windows": {
+    "total": 794,
+    "by_group": {
+      "newly_assigned_unrepresented": 750,
+      "previously_existing_phase4": 25,
+      "sibling_of_phase4": 19
+    },
+    "note": "Traceability only; clip-level labels are not converted to independently verified 1.5s labels."
+  }
+}

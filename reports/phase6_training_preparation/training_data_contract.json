@@ -1,0 +1,154 @@
+{
+  "generated_at_utc": "2026-12-10T07:30:08.890517+00:00",
+  "source_phase5_run_dir": "C:\\Users\\estif\\Desktop\\Biocase_Dataset\\annotation_pipeline\\runs\\run_phase5_dataset_preparation_002",
+  "audio_contract": {
+    "format": "wav",
+    "subtype": "PCM_16",
+    "sample_rate_hz": 32000,
+    "channels": 1,
+    "samples_per_clip": 48000,
+    "duration_sec": 1.5
+  },
+  "taxonomy": [
+    "common_bulbul",
+    "non_target_bird",
+    "red_billed_quelea",
+    "village_weaver"
+  ],
+  "label_provenance_contract": {
+    "is_human_verified": false,
+    "all_primary_labels_machine_generated": true,
+    "evaluation_interpretation": "Evaluation metrics against Phase 6A splits measure agreement with machine-generated silver labels, NOT human-verified ground-truth accuracy."
+  },
+  "reconciliation": {
+    "phase5_primary_total": 7842,
+    "baseline_candidate_total": 5856,
+    "excluded_primary_total": 1986,
+    "exclusion_reasons": {
+      "quality_approved_partial_duration": 90,
+      "quality_review_required": 1848,
+      "quality_review_short_duration": 23,
+      "rwandan_in_sample_excluded_from_external_baseline": 25
+    },
+    "environment_sounds_held_separate": 1,
+    "on_disk_wavs_and_checksums_verified": 8240
+  },
+  "baseline_distributions": {
+    "by_split": {
+      "train": 4172,
+      "val": 898,
+      "test": 786
+    },
+    "by_class": {
+      "common_bulbul": 1939,
+      "non_target_bird": 2814,
+      "red_billed_quelea": 398,
+      "village_weaver": 705
+    },
+    "split_x_class_with_recordings": {
+      "train": {
+        "common_bulbul": {
+          "samples": 1314,
+          "unique_recordings": 124
+        },
+        "non_target_bird": {
+          "samples": 2040,
+          "unique_recordings": 327
+        },
+        "red_billed_quelea": {
+          "samples": 306,
+          "unique_recordings": 11
+        },
+        "village_weaver": {
+          "samples": 512,
+          "unique_recordings": 56
+        }
+      },
+      "val": {
+        "common_bulbul": {
+          "samples": 353,
+          "unique_recordings": 20
+        },
+        "non_target_bird": {
+          "samples": 388,
+          "unique_recordings": 54
+        },
+        "red_billed_quelea": {
+          "samples": 40,
+          "unique_recordings": 2
+        },
+        "village_weaver": {
+          "samples": 117,
+          "unique_recordings": 12
+        }
+      },
+      "test": {
+        "common_bulbul": {
+          "samples": 272,
+          "unique_recordings": 25
+        },
+        "non_target_bird": {
+          "samples": 386,
+          "unique_recordings": 66
+        },
+        "red_billed_quelea": {
+          "samples": 52,
+          "unique_recordings": 3
+        },
+        "village_weaver": {
+          "samples": 76,
+          "unique_recordings": 12
+        }
+      }
+    },
+    "train_imbalance_ratio_vs_majority": {
+      "common_bulbul": 1.55,
+      "non_target_bird": 1.0,
+      "red_billed_quelea": 6.67,
+      "village_weaver": 3.98
+    }
+  },
+  "risks_and_recommendations": {
+    "limited_quelea_eval_support": {
+      "val_samples": 40,
+      "val_unique_recordings": 2,
+      "test_samples": 52,
+      "test_unique_recordings": 3,
+      "note": "Red-billed Quelea has only 2 unique recordings (40 samples) in validation and 3 unique recordings (52 samples) in test; per-recording variance is high."
+    },
+    "recommended_imbalance_strategy": "Apply inverse-frequency class weights (or effective-number weighting) in the training loss and/or class-balanced mini-batch sampling on the training split only. Never oversample, augment, or alter validation or test splits."
+  },
+  "protected_held_out_isolation": {
+    "protected_recordings": 245,
+    "protected_intervals": 490,
+    "leaked_into_baseline_or_rwandan": 0
+  },
+  "rwandan_supplementary_weak_label": {
+    "dataset_role": "separate_weak_label_supplementary_only",
+    "merged_into_baseline": false,
+    "total_parent_clips": 397,
+    "clip_duration_sec": 3.0,
+    "clip_sample_count": 96000,
+    "sample_rate_hz": 32000,
+    "channels": 1,
+    "verification_status": "clip_level_source_label_only_unverified_at_interval",
+    "clips_by_class": {
+      "red_billed_quelea": 397
+    },
+    "clips_by_split": {
+      "test": 60,
+      "train": 279,
+      "val": 58
+    },
+    "overlapping_with_phase4_primary_recordings": 22,
+    "derived_1_5s_traceability_windows": {
+      "total": 794,
+      "by_group": {
+        "newly_assigned_unrepresented": 750,
+        "previously_existing_phase4": 25,
+        "sibling_of_phase4": 19
+      },
+      "note": "Traceability only; clip-level labels are not converted to independently verified 1.5s labels."
+    }
+  }
+}
